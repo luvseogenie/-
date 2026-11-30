@@ -1079,7 +1079,7 @@ function renderIpTemplate(force = true) {
   let h = `<div class="row" style="gap:6px"><span class="sub" style="width:150px">템플릿 이름</span><input id="ip-tpl-name" value="${esc(t.name)}" style="width:360px"></div>`;
   for (const f of form.fields) {
     if (f.type === 'file') {
-      h += `<div class="row" style="gap:6px;margin-top:6px;align-items:flex-start"><span class="sub" style="width:150px">첨부 서류</span><div><label class="btn sm">파일 추가 <input type="file" id="ip-file" multiple style="display:none"></label> <span class="sub">(상표등록증·저작물 원본·사업자등록증 등 — 한 번 올리면 저장)</span><div>${(t.files || []).map((fl) => `<span class="pill" style="margin:3px 4px 0 0">${esc(fl.name)} <span class="sub">${Math.round(fl.size / 1024)}KB</span> <a href="#" data-ip-fdel="${esc(fl.id)}">✕</a></span>`).join('') || '<span class="sub">없음</span>'}</div></div></div>`;
+      h += `<div class="row" style="gap:6px;margin-top:6px;align-items:flex-start"><span class="sub" style="width:150px">첨부 서류</span><div><label class="btn sm">파일 추가 <input type="file" id="ip-file" multiple style="display:none"></label> <span class="sub">(상표등록증·저작권등록증·복제물 사본·작업 녹화본·사업자등록증명원 등, 한 파일 50MB 까지 — 한 번 올리면 저장)</span><div>${(t.files || []).map((fl) => `<span class="pill" style="margin:3px 4px 0 0">${esc(fl.name)} <span class="sub">${Math.round(fl.size / 1024)}KB</span> <a href="#" data-ip-fdel="${esc(fl.id)}">✕</a></span>`).join('') || '<span class="sub">없음</span>'}</div></div></div>`;
       continue;
     }
     const v = IPR.templateValue(form, t, f.key) ?? ''; const req = f.required ? ' <b style="color:#dc2626">*</b>' : '';
@@ -1101,7 +1101,7 @@ function renderIpTemplate(force = true) {
   const fi = $('#ip-file'); if (fi) fi.onchange = async (ev) => {
     const fls = [...ev.target.files]; ev.target.value = ''; if (!fls.length) return;
     const dd = await reload(); const tt = (dd.ipTemplates || []).find((x) => x.id === ipCur); if (!tt) return; tt.files ||= [];
-    for (const fl of fls) { if (fl.size > 20 * 1024 * 1024) { msg('#ip-msg', `'${fl.name}' 은 20MB 가 넘어 넣지 않았습니다`, 'err'); continue; } const id = Math.random().toString(36).slice(2, 10); const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(fl); }); await chrome.storage.local.set({ ['ipfile:' + id]: { name: fl.name, type: fl.type, dataUrl } }); tt.files.push({ id, name: fl.name, type: fl.type, size: fl.size }); }
+    for (const fl of fls) { if (fl.size > 50 * 1024 * 1024) { msg('#ip-msg', `'${fl.name}' 은 50MB 가 넘어 넣지 않았습니다 (쿠팡 웹폼 첨부 한도) — 구글 드라이브에 올리고 링크를 신고사유에 적으세요`, 'err'); continue; } const id = Math.random().toString(36).slice(2, 10); const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(fl); }); await chrome.storage.local.set({ ['ipfile:' + id]: { name: fl.name, type: fl.type, dataUrl } }); tt.files.push({ id, name: fl.name, type: fl.type, size: fl.size }); }
     await ipSaved(dd); renderIpTemplate(); msg('#ip-msg', '첨부 서류를 저장했습니다', 'ok');
   };
   $$('#ip-tpl-body a[data-ip-fdel]').forEach((a) => a.onclick = async (ev) => { ev.preventDefault(); const dd = await reload(); const tt = (dd.ipTemplates || []).find((x) => x.id === ipCur); tt.files = (tt.files || []).filter((f) => f.id !== a.dataset.ipFdel); await chrome.storage.local.remove('ipfile:' + a.dataset.ipFdel); await ipSaved(dd); renderIpTemplate(); });
