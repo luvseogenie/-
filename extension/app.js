@@ -1068,7 +1068,7 @@ async function renderIp() {
   const opts = (sel) => tpls.map((t) => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
   $('#ip-tpl').innerHTML = tpls.length ? opts(ipCur) : '<option value="">(템플릿 없음)</option>';
   const runSel = $('#ip-run-tpl').value; $('#ip-run-tpl').innerHTML = tpls.length ? opts(tpls.some((t) => t.id === runSel) ? runSel : ipCur) : '<option value="">(템플릿 없음)</option>';
-  renderIpTemplate(false); renderIpHistory();
+  renderIpTemplate(false); renderIpHistory(); crInfo();
 }
 function renderIpTemplate(force = true) {
   if (!force && ipDirty) return; ipDirty = false;
@@ -1104,7 +1104,7 @@ function renderIpTemplate(force = true) {
     for (const fl of fls) { if (fl.size > 50 * 1024 * 1024) { msg('#ip-msg', `'${fl.name}' 은 50MB 가 넘어 넣지 않았습니다 (쿠팡 웹폼 첨부 한도) — 구글 드라이브에 올리고 링크를 신고사유에 적으세요`, 'err'); continue; } const id = Math.random().toString(36).slice(2, 10); const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(fl); }); await chrome.storage.local.set({ ['ipfile:' + id]: { name: fl.name, type: fl.type, dataUrl } }); tt.files.push({ id, name: fl.name, type: fl.type, size: fl.size }); }
     await ipSaved(dd); renderIpTemplate(); msg('#ip-msg', '첨부 서류를 저장했습니다', 'ok');
   };
-  $$('#ip-tpl-body a[data-ip-fdel]').forEach((a) => a.onclick = async (ev) => { ev.preventDefault(); const dd = await reload(); const tt = (dd.ipTemplates || []).find((x) => x.id === ipCur); tt.files = (tt.files || []).filter((f) => f.id !== a.dataset.ipFdel); await chrome.storage.local.remove('ipfile:' + a.dataset.ipFdel); await ipSaved(dd); renderIpTemplate(); });
+  $$('#ip-tpl-body a[data-ip-fdel]').forEach((a) => a.onclick = async (ev) => { ev.preventDefault(); const dd = await reload(); const tt = (dd.ipTemplates || []).find((x) => x.id === ipCur); tt.files = (tt.files || []).filter((f) => f.id !== a.dataset.ipFdel); await chrome.storage.local.remove(IPR.unusedFileIds(dd.ipTemplates, [a.dataset.ipFdel]).map((id) => 'ipfile:' + id)); await ipSaved(dd); renderIpTemplate(); });
 }
 function renderIpHistory() {
   const hs = (DATA.ipHistory || []).slice().reverse().slice(0, 300); const L = { submitted: '접수됨', filled: '채움(직접 제출)', skipped: '건너뜀', unknown: '확인 필요', error: '실패' };
@@ -1127,9 +1127,76 @@ $('#ip-pack').onchange = async (ev) => {
     await ipSaved(dd); ipDirty = false; renderIp(); msg('#ip-msg', `템플릿 ${pack.length}개를 가져왔습니다: ${names.join(', ')}`, 'ok');
   } catch (e) { msg('#ip-msg', e.message, 'err'); }
 };
+// ---- 저작권 폴더 (이 PC 의 폴더를 확장이 직접 읽음 — 폴더 연결은 처음 한 번, 이후엔 '불러오기' 때 읽기 허용만) ----
+const handleDb = () => new Promise((res, rej) => { const r = indexedDB.open('cc-handles', 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const handleGet = async (k) => { const db = await handleDb(); return new Promise((res, rej) => { const q = db.transaction('h').objectStore('h').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => rej(q.error); }); };
+const handleSet = async (k, v) => { const db = await handleDb(); return new Promise((res, rej) => { const q = db.transaction('h', 'readwrite').objectStore('h').put(v, k); q.onsuccess = () => res(); q.onerror = () => rej(q.error); }); };
+let crHandleMem = null;   // 이번에 연 화면에서 고른 폴더 (저장이 안 되는 환경에서도 바로 씀)
+async function crDir(ask) {
+  const h = crHandleMem || await handleGet('copyrightDir').catch(() => null); if (!h) return null;
+  let p = await h.queryPermission({ mode: 'read' }); if (p !== 'granted' && ask) p = await h.requestPermission({ mode: 'read' });
+  return p === 'granted' ? h : null;
+}
+async function crWalk(dir, path = '', depth = 0, out = []) {
+  for await (const e of dir.values()) {
+    const p = path ? `${path}/${e.name}` : e.name;
+    if (e.kind === 'directory') { if (depth < 3) await crWalk(e, p, depth + 1, out); }
+    else if (IPR.CR_KEY_RE.test(e.name)) { const f = await e.getFile(); out.push({ path: p, name: e.name, size: f.size, lastModified: f.lastModified, file: f }); }
+  }
+  return out;
+}
+const fileToDataUrl = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+async function crInfo() { const h = crHandleMem || await handleGet('copyrightDir').catch(() => null); $('#ip-cr-info').textContent = h ? `연결된 폴더: ${h.name} · 저작권 템플릿 ${(DATA.ipTemplates || []).filter((t) => t.copyright).length}개` : '아직 연결 안 함'; }
+let crPlan = null;
+$('#ip-cr-pick').onclick = async () => {
+  if (!window.showDirectoryPicker) { msg('#ip-msg', '이 크롬에서는 폴더 연결을 쓸 수 없습니다', 'err'); return; }
+  try { const h = await window.showDirectoryPicker({ id: 'cc-copyright', mode: 'read' }); crHandleMem = h; await handleSet('copyrightDir', h).catch(() => {}); crInfo(); msg('#ip-msg', `'${h.name}' 폴더를 연결했습니다. '폴더에서 불러오기' 를 누르세요`, 'ok'); }
+  catch (e) { if (e.name !== 'AbortError') msg('#ip-msg', e.message, 'err'); }
+};
+$('#ip-cr-scan').onclick = async () => {
+  const dir = await crDir(true); if (!dir) { msg('#ip-msg', "먼저 '폴더 연결' 로 저작권 폴더를 골라 주세요 (또는 읽기를 허용해 주세요)", 'err'); return; }
+  msg('#ip-msg', '폴더를 읽는 중…');
+  const entries = await crWalk(dir); const groups = IPR.groupCopyrightFiles(entries); crPlan = IPR.copyrightPlan(groups, DATA.ipTemplates);
+  const base = IPR.copyrightBase(DATA.ipTemplates);
+  const A = { new: ['새로 만듦', 'pos'], update: ['파일 바뀜 → 고침', 'warn'], same: ['그대로', 'sub'] };
+  $('#ip-cr-plan').innerHTML = !crPlan.length ? '<div class="sub">등록번호(C-0000-000000)가 들어간 파일을 찾지 못했습니다</div>' :
+    `${base ? '' : '<div class="msg err">먼저 템플릿 묶음 가져오기로 \'저작권 – 상세페이지 도용\' 템플릿을 넣어 주세요 (본문·칸 값·사업자등록증명원을 거기서 가져옵니다)</div>'}
+    <div class="tablewrap" style="max-height:320px"><table><thead><tr><th></th><th class="l">등록번호</th><th class="l">상품 (복제물 사본 파일 이름)</th><th class="l">등록증</th><th class="l">복제물 사본</th><th class="l">녹화본</th><th class="l">할 일</th></tr></thead><tbody>${crPlan.map((x, i) => `<tr><td><input type="checkbox" data-cr-i="${i}" ${x.action !== 'same' && !x.missing.length ? 'checked' : ''} ${x.action === 'same' ? 'disabled' : ''}></td><td class="l num">${esc(x.key)}</td><td class="l">${esc(x.title)}</td><td class="l">${x.group.cert ? '✓' : '<span class="neg">없음</span>'}</td><td class="l">${x.group.copy ? '✓' : '<span class="neg">없음</span>'}</td><td class="l">${x.group.recs.length ? `${x.group.recs.length}개` : '<span class="sub">없음</span>'}</td><td class="l ${A[x.action][1]}">${A[x.action][0]}${x.missing.length ? ` <span class="sub">(${x.missing.join('·')} 없음)</span>` : ''}</td></tr>`).join('')}</tbody></table></div>
+    <div class="row" style="margin-top:6px;gap:6px"><button class="btn primary sm" id="ip-cr-apply" ${base ? '' : 'disabled'}>고른 것 템플릿으로 만들기/고치기</button><span class="sub">새로 ${crPlan.filter((x) => x.action === 'new').length} · 바뀜 ${crPlan.filter((x) => x.action === 'update').length} · 그대로 ${crPlan.filter((x) => x.action === 'same').length}</span></div>`;
+  msg('#ip-msg', `등록번호 ${crPlan.length}개를 찾았습니다 (파일 ${entries.length}개)`, 'ok');
+  const ap = $('#ip-cr-apply'); if (ap) ap.onclick = crApply;
+};
+async function crApply() {
+  const pick = $$('#ip-cr-plan [data-cr-i]').filter((c) => c.checked).map((c) => crPlan[+c.dataset.crI]); if (!pick.length) { msg('#ip-msg', '고른 줄이 없습니다', 'err'); return; }
+  const dd = await reload(); const base = IPR.copyrightBase(dd.ipTemplates); if (!base) return;
+  const baseFiles = (base.files || []).filter((f) => /사업자/.test(f.name));   // 사업자등록증명원은 기본 템플릿 것을 같이 씀 (새로 발급받으면 기본 템플릿에서 바꾸고 다시 불러오기)
+  let made = 0, fixed = 0;
+  for (const x of pick) {
+    msg('#ip-msg', `${x.key} ${x.title} 파일 넣는 중…`);
+    const files = [];
+    for (const e of [x.group.cert, x.group.copy, ...x.group.recs].filter(Boolean)) {
+      if (e.size > 50 * 1024 * 1024) { msg('#ip-msg', `'${e.name}' 은 50MB 가 넘어 넣지 않았습니다`, 'err'); continue; }
+      const id = Math.random().toString(36).slice(2, 10); await chrome.storage.local.set({ ['ipfile:' + id]: { name: e.name, type: e.file.type || '', dataUrl: await fileToDataUrl(e.file) } }); files.push({ id, name: e.name, type: e.file.type || '', size: e.size });
+    }
+    const name = `저작권 – ${x.title}`.slice(0, 60);
+    let t = dd.ipTemplates.find((y) => y.copyright?.key === x.key);
+    if (!t) { t = { id: Math.random().toString(36).slice(2, 10), name, subject: base.subject, body: base.body, values: JSON.parse(JSON.stringify(base.values || {})), byLabel: JSON.parse(JSON.stringify(base.byLabel || {})), checkRequired: base.checkRequired, files: [] }; dd.ipTemplates.push(t); made++; }
+    else fixed++;
+    const prev = new Set(t.copyright?.fileIds || []); const removed = (t.files || []).filter((f) => prev.has(f.id));
+    const extras = (t.files || []).filter((f) => !prev.has(f.id) && !/사업자/.test(f.name));   // 사장님이 직접 더 넣은 파일은 그대로
+    t.files = [...files, ...baseFiles, ...extras];
+    t.copyright = { key: x.key, title: x.title, sigs: x.sigs, fileIds: files.map((f) => f.id), at: new Date().toISOString().slice(0, 10) };
+    await chrome.storage.local.remove(IPR.unusedFileIds(dd.ipTemplates, removed.map((f) => f.id)).map((id) => 'ipfile:' + id));
+  }
+  // 사업자등록증명원을 기본 템플릿에서 바꿨으면 폴더 템플릿 전부에 반영
+  const oldBiz = [];
+  for (const t of dd.ipTemplates.filter((y) => y.copyright)) { oldBiz.push(...(t.files || []).filter((f) => /사업자/.test(f.name) && !baseFiles.some((b) => b.id === f.id)).map((f) => f.id)); t.files = [...(t.files || []).filter((f) => !/사업자/.test(f.name)), ...baseFiles]; }
+  await chrome.storage.local.remove(IPR.unusedFileIds(dd.ipTemplates, oldBiz).map((id) => 'ipfile:' + id));
+  await ipSaved(dd); crPlan = null; $('#ip-cr-plan').innerHTML = ''; renderIp(); msg('#ip-msg', `저작권 템플릿 ${made}개를 만들고 ${fixed}개를 고쳤습니다`, 'ok');
+}
 $('#ip-tpl-new').onclick = async () => { const name = prompt('템플릿 이름 (예: 상표권 – DUGN 상표 도용)'); if (!name) return; const dd = await reload(); dd.ipTemplates ||= []; const t = { id: Math.random().toString(36).slice(2, 10), name: name.trim(), values: {}, files: [] }; dd.ipTemplates.push(t); await ipSaved(dd); ipCur = t.id; ipDirty = false; renderIp(); };
-$('#ip-tpl-copy').onclick = async () => { const dd = await reload(); const src = (dd.ipTemplates || []).find((x) => x.id === ipCur); if (!src) return; const t = { ...JSON.parse(JSON.stringify(src)), id: Math.random().toString(36).slice(2, 10), name: src.name + ' (복사)' }; dd.ipTemplates.push(t); await ipSaved(dd); ipCur = t.id; ipDirty = false; renderIp(); };
-$('#ip-tpl-del').onclick = async () => { const dd = await reload(); const t = (dd.ipTemplates || []).find((x) => x.id === ipCur); if (!t || !confirm(`'${t.name}' 템플릿을 지울까요? (첨부 서류도 지워집니다)`)) return; await chrome.storage.local.remove((t.files || []).map((f) => 'ipfile:' + f.id)); dd.ipTemplates = dd.ipTemplates.filter((x) => x.id !== ipCur); await ipSaved(dd); ipCur = null; ipDirty = false; renderIp(); };
+$('#ip-tpl-copy').onclick = async () => { const dd = await reload(); const src = (dd.ipTemplates || []).find((x) => x.id === ipCur); if (!src) return; const t = { ...JSON.parse(JSON.stringify(src)), id: Math.random().toString(36).slice(2, 10), name: src.name + ' (복사)' }; delete t.copyright; dd.ipTemplates.push(t); await ipSaved(dd); ipCur = t.id; ipDirty = false; renderIp(); };
+$('#ip-tpl-del').onclick = async () => { const dd = await reload(); const t = (dd.ipTemplates || []).find((x) => x.id === ipCur); if (!t || !confirm(`'${t.name}' 템플릿을 지울까요? (첨부 서류도 지워집니다)`)) return; dd.ipTemplates = dd.ipTemplates.filter((x) => x.id !== ipCur); await chrome.storage.local.remove(IPR.unusedFileIds(dd.ipTemplates, (t.files || []).map((f) => f.id)).map((id) => 'ipfile:' + id)); await ipSaved(dd); ipCur = null; ipDirty = false; renderIp(); };
 const ipTargets = () => IPR.parseTargets($('#ip-targets').value);
 $('#ip-preview').onclick = () => {
   const t = ipTpls().find((x) => x.id === $('#ip-run-tpl').value); const tg = ipTargets(); if (!t || !tg.length) { msg('#ip-run-msg', '사유와 침해 상품 주소를 넣으세요', 'err'); return; }

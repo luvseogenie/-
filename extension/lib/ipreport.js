@@ -69,3 +69,49 @@ export function formValues(form, template, target, today) {
 export function missingRequired(form, template) {
   return (form?.fields || []).filter((f) => f.required && f.type !== 'file' && f.type !== 'hidden' && !String(templateValue(form, template, f.key) ?? '').trim()).map((f) => f.label || f.name);
 }
+
+// ---- 저작권 폴더: 등록번호(C-2026-001047)로 등록증·복제물 사본·작업 녹화본을 짝지어 상품별 저작권 템플릿 ----
+export const CR_KEY_RE = /C-\d{4}-\d{5,7}/i;
+export function classifyCopyrightFile(path) {
+  const p = String(path || ''); const name = p.split('/').pop();
+  if (/\.(mp4|mov|webm|avi|mkv|wmv)$/i.test(name) || /녹화|영상|레이어|screen/i.test(p)) return 'rec';
+  if (/복제물|사본/.test(p)) return 'copy';
+  if (/등록증/.test(p)) return 'cert';
+  return 'other';
+}
+export function copyrightTitle(name, key) {
+  let t = String(name || '').replace(/\.[a-z0-9]{2,5}$/i, ''); const i = t.toUpperCase().indexOf(String(key).toUpperCase());
+  if (i >= 0) t = t.slice(i + key.length);
+  return t.replace(/^[\s_\-–]+/, '').replace(/\s*(의\s*)?상세\s*페이지\s*$/, '').replace(/\s+/g, ' ').trim();
+}
+export const fileSig = (f) => `${f.name}|${f.size}|${f.lastModified || 0}`;
+// entries: [{ path, name, size, lastModified }] → [{ key, title, cert, copy, recs }]
+export function groupCopyrightFiles(entries) {
+  const g = {};
+  for (const e of entries || []) {
+    const m = String(e.name || '').match(CR_KEY_RE); if (!m) continue;
+    const key = m[0].toUpperCase(); const kind = classifyCopyrightFile(e.path || e.name); if (kind === 'other') continue;
+    const x = (g[key] ||= { key, title: '', cert: null, copy: null, recs: [] });
+    if (kind === 'rec') x.recs.push(e);
+    else if (!x[kind] || (e.lastModified || 0) > (x[kind].lastModified || 0)) x[kind] = e;   // 같은 번호 파일이 여럿이면 최신
+  }
+  for (const x of Object.values(g)) x.title = copyrightTitle((x.copy || x.cert || x.recs[0]).name, x.key) || x.key;
+  return Object.values(g).sort((a, b) => a.key.localeCompare(b.key));
+}
+// 저작권 기본 템플릿: 폴더에서 만든 것이 아니고, 권리가 '저작권' 이거나 이름이 '저작권' 으로 시작
+export function copyrightBase(templates) {
+  const ts = (templates || []).filter((t) => !t.copyright);
+  return ts.find((t) => t.name === '저작권 – 상세페이지 도용') || ts.find((t) => Object.entries(t.byLabel || {}).some(([k, v]) => /권리/.test(k) && v === '저작권')) || ts.find((t) => /^저작권/.test(t.name)) || null;
+}
+// 그룹마다 할 일: new(새 템플릿) / update(파일이 바뀜) / same(그대로) — 등록증·복제물 사본이 없으면 missing
+export function copyrightPlan(groups, templates) {
+  return (groups || []).map((x) => {
+    const t = (templates || []).find((y) => y.copyright?.key === x.key);
+    const sigs = { cert: x.cert ? fileSig(x.cert) : '', copy: x.copy ? fileSig(x.copy) : '', recs: x.recs.map(fileSig).sort() };
+    const missing = [!x.cert && '저작권등록증', !x.copy && '복제물 사본'].filter(Boolean);
+    const same = t && t.copyright.sigs && t.copyright.sigs.cert === sigs.cert && t.copyright.sigs.copy === sigs.copy && JSON.stringify(t.copyright.sigs.recs || []) === JSON.stringify(sigs.recs);
+    return { key: x.key, title: x.title, group: x, tplId: t?.id || null, action: !t ? 'new' : same ? 'same' : 'update', missing, sigs };
+  });
+}
+// 여러 템플릿이 같이 쓰는 첨부 파일: 지울 때 다른 템플릿이 쓰는 파일은 남긴다
+export function unusedFileIds(templates, ids) { const used = new Set((templates || []).flatMap((t) => (t.files || []).map((f) => f.id))); return (ids || []).filter((id) => !used.has(id)); }

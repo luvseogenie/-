@@ -1815,3 +1815,22 @@ console.log('extension logic: all checks passed');
   t.values = { k1: '' }; assert.ok(!('k1' in Object.fromEntries(IPR.formValues(form, t, tg, '2026-11-28').map((v) => [v.key, v.value]))));   // 템플릿에서 끈 체크는 그대로 끔
   console.log('IP report fills the real form by field labels: all checks passed');
 }
+
+// 저작권 폴더: 등록번호로 등록증·복제물 사본·녹화본 짝짓기 → 상품별 템플릿 계획
+{
+  const IPR = await import('../../extension/lib/ipreport.js');
+  const E = (path, size = 100, lm = 1) => ({ path, name: path.split('/').pop(), size, lastModified: lm });
+  const entries = [E('저작권등록증/저작권등록증_C-2026-001047_DUGN 프리미엄 겨울 무봉제 심리스 여자 보온 기모 나시 세트 상세페이지.pdf'), E('복제물 사본 스캔/저작권 복제물 사본_C-2026-001047_DUGN 프리미엄 겨울 무봉제 심리스 여자 보온 기모 나시 세트 상세페이지.pdf'),
+    E('복제물 사본 스캔/저작권 복제물 사본_C-2026-019829_늘어나는 릴 와이어 릴홀더 키링 어린이집 출결카드 도난 방지줄의 상세페이지.pdf'), E('저작권등록증/저작권등록증_C-2026-019829_늘어나는 릴.pdf'), E('녹화본/C-2026-019829 미리캔버스 레이어.mp4'),
+    E('저작권등록증/저작권등록증_C-2025-060889_디유지엔 무언가.pdf'), E('저작권등록증/메모.txt')];
+  const g = IPR.groupCopyrightFiles(entries);
+  assert.deepEqual(g.map((x) => [x.key, !!x.cert, !!x.copy, x.recs.length]), [['C-2025-060889', true, false, 0], ['C-2026-001047', true, true, 0], ['C-2026-019829', true, true, 1]]);
+  assert.equal(g[1].title, 'DUGN 프리미엄 겨울 무봉제 심리스 여자 보온 기모 나시 세트'); assert.equal(g[2].title, '늘어나는 릴 와이어 릴홀더 키링 어린이집 출결카드 도난 방지줄');   // '(의) 상세페이지' 뺌
+  const tpls = [{ id: 'b', name: '저작권 – 상세페이지 도용', byLabel: { '권리자(신고인)의 권리': '저작권' }, files: [] }, { id: 't1', name: '저작권 – 나시', copyright: { key: 'C-2026-001047', sigs: IPR.copyrightPlan(g, [])[1].sigs }, files: [] }];
+  assert.equal(IPR.copyrightBase(tpls).id, 'b');
+  const plan = IPR.copyrightPlan(g, tpls);
+  assert.deepEqual(plan.map((x) => [x.key, x.action, x.missing.join()]), [['C-2025-060889', 'new', '복제물 사본'], ['C-2026-001047', 'same', ''], ['C-2026-019829', 'new', '']]);
+  g[1].recs.push(E('녹화본/C-2026-001047.mp4')); assert.equal(IPR.copyrightPlan(g, tpls)[1].action, 'update');   // 녹화본이 새로 생기면 고침
+  assert.deepEqual(IPR.unusedFileIds([{ files: [{ id: 'a' }] }, { files: [{ id: 'b' }] }], ['a', 'c']), ['c']);   // 다른 템플릿이 쓰는 파일은 지우지 않음
+  console.log('copyright folder pairs files by registration number: all checks passed');
+}
