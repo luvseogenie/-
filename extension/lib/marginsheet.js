@@ -1,0 +1,57 @@
+// 옵션별 마진을 엑셀로 주고받기: 양식(지금 마진이 채워진 표) 내려받기 → '새 마진'·'적용일' 채워 올리기
+import { marginLookup, cleanIdPublic as cleanId } from './store.js';
+export const MARGIN_HEAD = ['캠페인', '옵션ID', '상품명', '옵션명', '지금 마진', '새 마진', '적용일', '메모'];
+export const MARGIN_GUIDE = [
+  ['마진 엑셀 쓰는 법'],
+  ['1. "마진 입력" 시트에서 바꿀 옵션의 "새 마진" 칸에 원 단위 숫자를 넣습니다 (예: 1200). 비워 둔 줄은 그대로 둡니다.'],
+  ['2. "적용일" 에 그 마진을 쓰기 시작한 날을 넣습니다 (예: 2026-12-01). 그 날부터 장부에 그 마진이 쓰입니다. 그 전 날짜는 예전 마진 그대로.'],
+  ['   적용일을 비우면 "처음부터" 그 마진으로 봅니다 (지난 날짜 장부도 모두 바뀜).'],
+  ['3. 같은 옵션을 여러 줄로 넣으면 날짜마다 마진이 바뀌는 이력이 됩니다 (예: 11-01 부터 900, 12-01 부터 1200). 줄을 복사해서 붙이면 됩니다.'],
+  ['4. 옵션ID 는 고치지 마세요. 캠페인·상품명·옵션명·지금 마진 칸은 보기용이라 고쳐도 반영되지 않습니다.'],
+  ['5. 다 채우면 광고계산기 → 캠페인 · 옵션 → "마진 엑셀 올리기" 로 올리고, 미리보기를 확인한 뒤 저장합니다.'],
+];
+// 양식 줄: options = [{ option_id, campaign, product_name }], facts = 판매 기록(옵션명 등)
+export function marginTemplateRows(d, options, today, facts = {}) {
+  const lookup = marginLookup(d);
+  const rows = options.map((o) => {
+    const f = facts[o.option_id] || {}; const cur = lookup(o.option_id, today);
+    return [o.campaign || '', String(o.option_id), f.product || o.product || '', f.option_name || o.product_name || '', cur || '', '', '', ''];
+  });
+  return [MARGIN_HEAD, ...rows];
+}
+// 날짜 칸: 엑셀 날짜 숫자 · 2026-12-01 · 2026.12.1 · 2026/12/1 · 12/1(올해) · 20261201
+export function parseDateCell(v, year = new Date().getFullYear()) {
+  if (v == null || v === '') return '';
+  if (typeof v === 'number' || /^\d{5}(\.\d+)?$/.test(String(v).trim())) {
+    const n = Number(v); if (n > 20000 && n < 80000) { const t = new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000); return t.toISOString().slice(0, 10); }
+  }
+  const s = String(v).trim().replace(/\s+/g, '');
+  let m = s.match(/^(\d{4})[-./년](\d{1,2})[-./월](\d{1,2})일?/); if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = s.match(/^(\d{4})(\d{2})(\d{2})$/); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/^(\d{1,2})[-./월](\d{1,2})일?$/); if (m) return `${year}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+  return null;   // 알아볼 수 없음
+}
+export const parseWon = (v) => { if (v == null || v === '') return null; if (typeof v === 'number') return v; const s = String(v).replace(/[,\s원₩]/g, ''); return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : NaN; };
+// 올린 표(records: [{ 머리글: 값 }]) → 저장할 마진 목록 + 문제
+export function parseMarginRecords(records, d, { year, knownIds } = {}) {
+  const keys = Object.keys(records[0] || {}); const norm = (k) => String(k).replace(/\s+/g, '');
+  const kId = keys.find((k) => /옵션id|옵션아이디|^옵션번호$|optionid/i.test(norm(k)));
+  const kMargin = keys.find((k) => /^새마진/.test(norm(k))) || keys.find((k) => norm(k) === '마진') || keys.find((k) => /마진/.test(norm(k)) && !/지금|현재|예전/.test(norm(k)));
+  const kFrom = keys.find((k) => /적용일|시작일|적용날짜|날짜/.test(norm(k)));
+  const kNote = keys.find((k) => /메모|비고/.test(norm(k)));
+  if (!kId || !kMargin) return { error: `'옵션ID' 칸과 '새 마진'(또는 '마진') 칸이 있어야 합니다 (찾은 칸: ${keys.join(', ')})`, items: [], unknown: [], bad: [] };
+  const known = knownIds || new Set([...(d.options || []).map((o) => String(o.option_id)), ...Object.values(d.sales || {}).flatMap((day) => Object.keys(day))]);
+  const items = [], unknown = [], bad = []; const seen = new Map();
+  records.forEach((r, i) => {
+    const id = cleanId(r[kId]); const mv = parseWon(r[kMargin]); if (!id || mv == null) return;
+    const row = i + 2;
+    if (Number.isNaN(mv)) { bad.push(`${row}줄 ${id}: 마진 '${r[kMargin]}' 을 숫자로 못 읽음`); return; }
+    const from = kFrom ? parseDateCell(r[kFrom], year) : ''; if (from === null) { bad.push(`${row}줄 ${id}: 적용일 '${r[kFrom]}' 을 날짜로 못 읽음 (예: 2026-12-01)`); return; }
+    if (!known.has(id)) { unknown.push(id); return; }
+    const key = `${id}|${from}`; if (seen.has(key)) items.splice(seen.get(key), 1, null);   // 같은 옵션·같은 날짜가 두 줄이면 아래 줄
+    seen.set(key, items.length);
+    const prev = (d.margins || []).find((m) => m.option_id === id && m.effective_from === from);
+    items.push({ option_id: id, margin: mv, from, note: kNote ? String(r[kNote] || '') : '', status: !prev ? 'new' : prev.margin === mv ? 'same' : 'change', prev: prev ? prev.margin : null });
+  });
+  return { items: items.filter(Boolean), unknown: [...new Set(unknown)], bad, cols: { id: kId, margin: kMargin, from: kFrom || null } };
+}

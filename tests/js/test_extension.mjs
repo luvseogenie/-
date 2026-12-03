@@ -1834,3 +1834,23 @@ console.log('extension logic: all checks passed');
   assert.deepEqual(IPR.unusedFileIds([{ files: [{ id: 'a' }] }, { files: [{ id: 'b' }] }], ['a', 'c']), ['c']);   // 다른 템플릿이 쓰는 파일은 지우지 않음
   console.log('copyright folder pairs files by registration number: all checks passed');
 }
+
+// 마진 엑셀: 양식 만들기(다시 읽어도 같은 표) · 새 마진/적용일 읽기 · 날짜 여러 모양 · 목록에 없는 옵션
+{
+  const MX = await import('../../extension/lib/marginsheet.js'); const { makeXlsx } = await import('../../extension/lib/xlsxwrite.js'); const { fileToRecords } = await import('../../extension/lib/xlsx.js'); const S2 = await import('../../extension/lib/store.js');
+  const d = { options: [{ option_id: '111', campaign: '71 리본', product_name: '리본 A' }, { option_id: '222', campaign: '72 리본', product_name: '리본 B' }], margins: [{ option_id: '111', effective_from: '', margin: 500, note: '' }], sales: {} };
+  const rows = MX.marginTemplateRows(d, d.options, '2026-12-03', { 222: { product: 'DUGN 리본', option_name: '레드 2cm' } });
+  assert.deepEqual(rows[1], ['71 리본', '111', '', '리본 A', 500, '', '', '']); assert.deepEqual(rows[2].slice(0, 5), ['72 리본', '222', 'DUGN 리본', '레드 2cm', '']);
+  // 사장님이 채운 것처럼: 111 은 12-01 부터 900, 222 는 처음부터 1,200원 + 11/15 부터 1500 (줄 복사), 이상한 날짜 한 줄, 모르는 옵션 한 줄
+  const filled = [rows[0], [...rows[1].slice(0, 5), 900, '2026-12-01', ''], [...rows[2].slice(0, 5), '1,200원', '', ''], [...rows[2].slice(0, 5), 1500, 46341, ''], ['72 리본', '222', '', '', '', 1600, '내일', ''], ['', '999', '', '', '', 100, '', '']];
+  const buf = await makeXlsx([{ name: '마진 입력', rows: filled }, { name: '설명', rows: MX.MARGIN_GUIDE }]);
+  const recs = await fileToRecords(buf.buffer, 'x.xlsx', ['옵션', '마진']);
+  const r = MX.parseMarginRecords(recs, d, { year: 2026 });
+  assert.deepEqual(r.items.map((x) => [x.option_id, x.margin, x.from, x.status]), [['111', 900, '2026-12-01', 'new'], ['222', 1200, '', 'new'], ['222', 1500, '2026-11-15', 'new']]);
+  assert.deepEqual(r.unknown, ['999']); assert.equal(r.bad.length, 1); assert.match(r.bad[0], /내일/);
+  assert.deepEqual(['2026.12.1', '12/5', '20261201', '2026년 12월 3일', 46357].map((v) => MX.parseDateCell(v, 2026)), ['2026-12-01', '2026-12-05', '2026-12-01', '2026-12-03', '2026-12-01']);
+  for (const x of r.items) S2.setMargin(d, x.option_id, x.margin, x.from, 'x');
+  const lk = S2.marginLookup(d); assert.deepEqual([lk('111', '2026-11-30'), lk('111', '2026-12-02'), lk('222', '2026-11-01'), lk('222', '2026-11-20')], [500, 900, 1200, 1500]);   // 적용일 전에는 예전 마진
+  const r2 = MX.parseMarginRecords(recs, d, { year: 2026 }); assert.ok(r2.items.every((x) => x.status === 'same'));   // 같은 파일을 다시 올리면 바뀔 것 없음
+  console.log('margin Excel template and upload with effective dates: all checks passed');
+}

@@ -13,6 +13,8 @@ import { fileToRecords, fileSheetsRecords, parseXlsx } from './lib/xlsx.js';
 import * as COMP from './lib/competitor.js';
 import * as SRC from './lib/sourcing.js';
 import * as IPR from './lib/ipreport.js';
+import * as MX from './lib/marginsheet.js';
+import { makeXlsx } from './lib/xlsxwrite.js';
 import { fixDay as fixRtDay, recomputeDay as recomputeRtDay, computeSnapshot as computeRtSnapshot } from './lib/realtime.js';
 import { updateStatus, reloadIfFilesChanged, checkRemote, ZIP_URL, DEFAULT_FOLDER, probeFolder, applyUpdate, diskVersion } from './lib/update.js';
 import { fillWorkbook, inspectWorkbook } from './lib/excelfill.js';
@@ -1503,6 +1505,42 @@ async function saveAllDirty() {
   await S.save(dd); await reload(); renderOptions(); renderFoot(); flashSaved(ids);
   toast(`${ids.length}개 저장됨`); msg('#opt-msg', `${ids.length}개 저장됨: ${ids.join(', ')}`, 'ok');
 }
+/* ===== 마진 엑셀 (양식 받기 · 올리기) ===== */
+function mxOptions() {   // 위 '캠페인' 상자에서 고른 것 기준
+  const v = $('#opt-camp').value; const st = S.campaignStatus(DATA); const run = (c) => S.isRunning(st, c);
+  const list = DATA.options.filter((o) => v === '' ? o.campaign && run(o.campaign) : v === '__none' ? !o.campaign : v === '__idle' ? o.campaign && !run(o.campaign) : o.campaign === v);
+  const order = S.sortCampaigns([...new Set(list.map((o) => o.campaign || ''))]);
+  return list.sort((a, b) => (order.indexOf(a.campaign || '') - order.indexOf(b.campaign || '')) || ((a.sort_order ?? 0) - (b.sort_order ?? 0)));
+}
+$('#opt-mx-dl').onclick = async () => {
+  const opts = mxOptions(); if (!opts.length) { msg('#opt-msg', '고른 캠페인에 옵션이 없습니다', 'err'); return; }
+  const rows = MX.marginTemplateRows(DATA, opts, localIso(today), S.optionFacts(DATA));
+  const bytes = await makeXlsx([{ name: '마진 입력', rows, widths: [16, 16, 40, 34, 10, 10, 13, 20] }, { name: '설명', rows: MX.MARGIN_GUIDE, widths: [130], headerRows: 1 }]);
+  const v = $('#opt-camp').value; const tag = v && !v.startsWith('__') ? v.replace(/[\\/:*?"<>|]/g, '').slice(0, 30) : v === '__none' ? '캠페인없음' : '전체';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = `마진입력_${tag}_${localIso(today)}.xlsx`; a.click();
+};
+let mxParsed = null;
+$('#opt-mx-file').onchange = async (ev) => {
+  const fl = ev.target.files[0]; ev.target.value = ''; if (!fl) return;
+  try {
+    const recs = await fileToRecords(await fl.arrayBuffer(), fl.name, ['옵션', '마진']);
+    if (!recs.length) throw new Error("'옵션ID' 와 '마진' 머리글이 있는 표를 찾지 못했습니다");
+    const r = MX.parseMarginRecords(recs, DATA, { year: today.getFullYear() }); if (r.error) throw new Error(r.error); mxParsed = r;
+    const o = Object.fromEntries(DATA.options.map((x) => [x.option_id, x])); const facts = S.optionFacts(DATA);
+    const act = r.items.filter((x) => x.status !== 'same'); const lkNow = S.marginLookup(DATA);
+    const nm = (id) => esc([facts[id]?.product || o[id]?.product_name || '', facts[id]?.option_name || ''].filter(Boolean).join(' · ').slice(0, 60));
+    $('#opt-mx-box').innerHTML = `<div class="card" style="padding:10px 12px"><b>마진 엑셀 미리보기</b> <span class="sub">${esc(fl.name)} · 새로 ${r.items.filter((x) => x.status === 'new').length} · 바뀜 ${r.items.filter((x) => x.status === 'change').length} · 같음 ${r.items.filter((x) => x.status === 'same').length}${r.unknown.length ? ` · 목록에 없는 옵션ID ${r.unknown.length}개(뺌)` : ''}${r.bad.length ? ` · 못 읽은 줄 ${r.bad.length}개` : ''}</span>
+      ${r.bad.length ? `<div class="msg err" style="margin-top:4px">${r.bad.slice(0, 8).map(esc).join('<br>')}</div>` : ''}${r.unknown.length ? `<div class="sub" style="margin-top:4px">목록에 없는 옵션ID: ${r.unknown.slice(0, 20).map(esc).join(', ')}${r.unknown.length > 20 ? ' …' : ''}</div>` : ''}
+      ${act.length ? `<div class="tablewrap" style="max-height:300px;margin-top:6px"><table><thead><tr><th class="l">캠페인</th><th class="l">옵션ID</th><th class="l">상품 · 옵션</th><th>지금 마진</th><th>새 마진</th><th class="l">적용일</th></tr></thead><tbody>${act.slice(0, 500).map((x) => `<tr><td class="l sub">${esc(o[x.option_id]?.campaign || '')}</td><td class="l num">${esc(x.option_id)}</td><td class="l">${nm(x.option_id)}</td><td class="num sub">${(() => { const v = lkNow(x.option_id, localIso(today)); return v ? fmtInt(v) : '-'; })()}</td><td class="num"><b>${fmtInt(x.margin)}</b></td><td class="l">${x.from || '<span class="sub">처음부터</span>'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="sub" style="margin-top:4px">바꿀 마진이 없습니다 (모두 같음)</div>'}
+      <div class="row" style="margin-top:6px;gap:6px"><button class="btn primary sm" id="opt-mx-apply" ${act.length ? '' : 'disabled'}>${act.length}개 저장</button><button class="btn sm" id="opt-mx-cancel">닫기</button></div></div>`;
+    $('#opt-mx-cancel').onclick = () => { mxParsed = null; $('#opt-mx-box').innerHTML = ''; };
+    $('#opt-mx-apply').onclick = async () => {
+      const dd = await reload(); let n = 0;
+      for (const x of mxParsed.items) { if (x.status === 'same') continue; S.setMargin(dd, x.option_id, x.margin, x.from, x.note || '엑셀 마진 올리기'); n++; }
+      await S.save(dd); await reload(); mxParsed = null; $('#opt-mx-box').innerHTML = ''; renderFoot(); renderOptions(); msg('#opt-msg', `마진 ${n}개를 저장했습니다`, 'ok');
+    };
+  } catch (e) { $('#opt-mx-box').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+};
 function renderOptions() {
   const d = DATA;
   const nUnlisted = renderUnlisted();

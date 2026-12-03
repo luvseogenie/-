@@ -320,9 +320,11 @@
           <select id="opt-sort" title="정렬"><option value="campaign">캠페인 번호순</option><option value="order">등록순</option></select><button class="btn sm" id="opt-clean-auto" title="프로그램이 자동으로 넣었고 마진이 없는 옵션(노란 줄)을 뺍니다. 엑셀·직접 넣은 것·광고센터 목록에 있는 것·마진을 넣은 것은 그대로">🧹 자동으로 들어간 노란 줄 지우기</button><button class="btn sm" id="opt-prune" title="쿠팡 광고 캠페인에 들어 있지 않은 옵션(직접 장부에 추가한 것 제외)을 목록에서 뺍니다. 마진 이력은 남깁니다">🧽 캠페인에 없는 옵션 정리</button>
           <span class="sub" id="opt-count"></span>
           <span class="grow"></span>
+          <button class="btn sm" id="opt-mx-dl" title="지금 고른 캠페인(위 상자)의 옵션과 지금 마진이 채워진 엑셀 양식">📥 마진 양식 받기</button><label class="btn sm" title="양식에 '새 마진'·'적용일' 을 채워 올리면 미리보기 뒤 저장">📤 마진 엑셀 올리기 <input type="file" id="opt-mx-file" accept=".xlsx,.csv" style="display:none"></label>
           <button class="btn sm" id="opt-new-toggle">옵션 직접 추가</button>
           <details class="inline"><summary class="btn sm">더 보기 ▾</summary><div class="menu"><button class="btn sm" id="opt-apply-suggest">제안 모두 적용</button><button class="btn sm" id="opt-bulk-toggle">표시된 옵션에 새 마진 일괄 저장</button><button class="btn sm" id="opt-cleanup">마진 없는 옵션 정리</button></div></details>
         </div>
+        <div id="opt-mx-box" style="margin-bottom:8px"></div>
         <div class="row" id="opt-todo" style="margin-bottom:8px"></div>
         <div id="new-option" class="row" style="display:none;margin-bottom:10px;padding:10px;background:var(--surface-2);border-radius:10px">
           <input id="no-id" class="short" placeholder="옵션ID"><input id="no-name" style="width:280px" placeholder="상품명 (옵션명 포함)"><input id="no-camp" style="width:180px" placeholder="광고 캠페인 이름"><input id="no-margin" class="tiny" type="number" placeholder="마진">
