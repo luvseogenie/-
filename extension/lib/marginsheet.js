@@ -38,7 +38,7 @@ export function parseMarginRecords(records, d, { year, knownIds } = {}) {
   const kId = keys.find((k) => /옵션id|옵션아이디|^옵션번호$|optionid/i.test(norm(k)));
   const kMargin = keys.find((k) => /^새마진/.test(norm(k))) || keys.find((k) => norm(k) === '마진') || keys.find((k) => /마진/.test(norm(k)) && !/지금|현재|예전/.test(norm(k)));
   const kFrom = keys.find((k) => /적용일|시작일|적용날짜|날짜/.test(norm(k)));
-  const kNote = keys.find((k) => /메모|비고/.test(norm(k)));
+  const kNote = keys.find((k) => /메모|비고/.test(norm(k))); const kCamp = keys.find((k) => /캠페인/.test(norm(k))); const kName = keys.find((k) => /옵션명/.test(norm(k))) || keys.find((k) => /상품명/.test(norm(k)));
   if (!kId || !kMargin) return { error: `'옵션ID' 칸과 '새 마진'(또는 '마진') 칸이 있어야 합니다 (찾은 칸: ${keys.join(', ')})`, items: [], unknown: [], bad: [] };
   const known = knownIds || new Set([...(d.options || []).map((o) => String(o.option_id)), ...Object.values(d.sales || {}).flatMap((day) => Object.keys(day))]);
   const items = [], unknown = [], bad = []; const seen = new Map();
@@ -47,13 +47,14 @@ export function parseMarginRecords(records, d, { year, knownIds } = {}) {
     const row = i + 2;
     if (Number.isNaN(mv)) { bad.push(`${row}줄 ${id}: 마진 '${r[kMargin]}' 을 숫자로 못 읽음`); return; }
     const from = kFrom ? parseDateCell(r[kFrom], year) : ''; if (from === null) { bad.push(`${row}줄 ${id}: 적용일 '${r[kFrom]}' 을 날짜로 못 읽음 (예: 2026-12-01)`); return; }
-    if (!known.has(id)) { unknown.push(id); return; }
+    if (!known.has(id)) { unknown.push({ option_id: id, margin: mv, from, note: kNote ? String(r[kNote] || '') : '', campaign: kCamp ? String(r[kCamp] || '').trim() : '', name: kName ? String(r[kName] || '').trim() : '' }); return; }
     const key = `${id}|${from}`; if (seen.has(key)) items.splice(seen.get(key), 1, null);   // 같은 옵션·같은 날짜가 두 줄이면 아래 줄
     seen.set(key, items.length);
     const prev = (d.margins || []).find((m) => m.option_id === id && m.effective_from === from);
     items.push({ option_id: id, margin: mv, from, note: kNote ? String(r[kNote] || '') : '', status: !prev ? 'new' : prev.margin === mv ? 'same' : 'change', prev: prev ? prev.margin : null });
   });
-  return { items: items.filter(Boolean), unknown: [...new Set(unknown)], bad, cols: { id: kId, margin: kMargin, from: kFrom || null } };
+  const uq = new Map(); for (const u of unknown) uq.set(`${u.option_id}|${u.from}`, u);
+  return { items: items.filter(Boolean), unknown: [...new Set(unknown.map((u) => u.option_id))], unknownItems: [...uq.values()], bad, cols: { id: kId, margin: kMargin, from: kFrom || null } };
 }
 
 // ---- 소싱계산기 시트(C열 이름 · 해외사입 '마진' 칸)로 바로: 옵션명 낱말이 똑같은 옵션에 마진 ----
@@ -102,4 +103,12 @@ export function mergeMarginRules(rules, add, today) {
   const out = [...(rules || [])];
   for (const x of add) { if ((x.tokens || []).length < 2) continue; const i = out.findIndex((r) => sameNameTokens(r.tokens, x.tokens)); const r = { name: x.name, tokens: x.tokens, margin: x.margin, from: '', at: today }; if (i >= 0) out[i] = r; else out.push(r); }
   return out.slice(-500);
+}
+
+// 엑셀의 캠페인 칸('72' 처럼 번호만 써도) → 실제 캠페인 이름 (하나로 정해질 때만)
+export function resolveCampaign(text, names) {
+  const t = String(text || '').trim(); if (!t) return '';
+  if (names.includes(t)) return t;
+  const hits = names.filter((n) => n.startsWith(t + '.') || n.startsWith(t + ' ') || n.startsWith(t + '_') || n.startsWith(t + '번'));
+  return hits.length === 1 ? hits[0] : '';
 }

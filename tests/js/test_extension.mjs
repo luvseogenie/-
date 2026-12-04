@@ -1893,3 +1893,13 @@ console.log('extension logic: all checks passed');
   const sug = S2.marginRuleSuggestions(d); assert.deepEqual(sug.map((x) => [x.option_id, x.sure, x.ranked.length]), [['b', false, 2]]);   // 대신 골라 달라고
   console.log('fuzzy option name matching with yard/meter and manual review: all checks passed');
 }
+
+// 마진 엑셀: 아직 목록에 없는 옵션ID 도 (캠페인 칸 '72' → 실제 캠페인 이름)
+{
+  const MX = await import('../../extension/lib/marginsheet.js');
+  const names = ['71. 크리스마스 포장 리본 신형_261201_300%', '72. 크리스마스 포장 리본 구형_261202', '7. 다른 것'];
+  assert.equal(MX.resolveCampaign('72', names), names[1]); assert.equal(MX.resolveCampaign('7', names), names[2]); assert.equal(MX.resolveCampaign('9', names), '');
+  const r = MX.parseMarginRecords([{ 캠페인: '72', 옵션ID: '941', 옵션명: '구츄리 1.0cm', '새 마진': 4969, 적용일: '' }, { 캠페인: '72', 옵션ID: '942', 옵션명: '사선', '새 마진': '', 적용일: '' }], { options: [], margins: [], sales: {} }, { year: 2026 });
+  assert.deepEqual(r.unknownItems.map((u) => [u.option_id, u.margin, u.campaign, u.name]), [['941', 4969, '72', '구츄리 1.0cm']]); assert.deepEqual(r.unknown, ['941']);
+  console.log('margin upload accepts option IDs not listed yet: all checks passed');
+}
