@@ -12,7 +12,10 @@ import * as COMP from './lib/competitor.js';
 import * as IPR from './lib/ipreport.js';
 import * as CP from './lib/cpapi.js';
 
-const DEFAULTS = { salesUrl: 'https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date={date}&end_date={date}', adsUrl: 'https://advertising.coupang.com/marketing/dashboard/sales', autoEnabled: false, autoTime: '13:00', waitSeconds: 12, fillMissingDays: 7, ownWindow: true, reportEnabled: true, adsReportUrl: '', adsAccount: '', sellerName: '', serverSync: false, server: 'http://127.0.0.1:8765', excelAuto: false, realtimeEnabled: false, realtimeFrom: 9, realtimeTo: 23, invUrl: '', invApiFallback: false };
+const DEFAULTS = { salesUrl: 'https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date={date}&end_date={date}', adsUrl: 'https://advertising.coupang.com/marketing/dashboard/sales', autoEnabled: false, autoTime: '13:00', waitSeconds: 12, fillMissingDays: 7, ownWindow: true, reportEnabled: true, adsReportUrl: '', adsAccount: '', sellerName: '', serverSync: false, server: 'http://127.0.0.1:8765', excelAuto: false, realtimeEnabled: false, realtimeFrom: 9, realtimeTo: 23, invUrl: '', invApiFallback: false, apiOnly: true };
+// API 전용 모드(기본): 쿠팡 화면을 자동으로 열어 읽는 일은 하지 않는다 (공식 Open API · 사장님이 직접 받은 파일만)
+const API_ONLY_MSG = 'API 전용 모드라 쿠팡 화면을 자동으로 열어 읽지 않습니다 (데이터 · 설정 → API 전용 모드)';
+const apiOnlyOn = (s) => s?.apiOnly !== false;
 let expectUntil = 0, expectDate = null;
 let reportWaiter = null; // 리포트 다운로드 → 저장 결과를 기다리는 resolve
 const waitForReport = (ms) => new Promise((resolve) => { reportWaiter = resolve; setTimeout(() => { if (reportWaiter === resolve) { reportWaiter = null; resolve({ ok: false, error: '다운로드 대기 시간 초과' }); } }, ms); });
@@ -226,6 +229,7 @@ async function ensureAccount(tabId, kind, s) {
 
 // 수집용 탭. 크롬은 보이지 않는(배경) 탭에서 화면 그리기를 멈추기 때문에, 기본은 작은 창을 따로 띄워 보이게 한다.
 async function openWorkTab(url, s) {
+  if (apiOnlyOn(s)) throw new Error(API_ONLY_MSG);
   if (!s.ownWindow) { const tab = await chrome.tabs.create({ url, active: false }); return { tab, close: () => chrome.tabs.remove(tab.id).catch(() => {}) }; }
   let prev = null; try { prev = await chrome.windows.getLastFocused(); } catch { /* 무시 */ }
   const win = await chrome.windows.create({ url, focused: true, type: 'normal', width: 1280, height: 860 });
@@ -610,6 +614,7 @@ async function fetchCampaignOptions(campaigns) {
 // 매일: 운영 중인 전용 캠페인 중 광고센터 상품 목록을 아직 안 읽었거나 7일이 지난 것을 읽어 온다 (하루 최대 8개)
 async function refreshCampaignOptions() {
   try {
+    if (apiOnlyOn(await getSettings())) return;
     const d = await S.load(); const st = S.campaignStatus(d); const ca = S.catchAllCampaigns(d);
     const old = new Date(); old.setDate(old.getDate() - 7); const oldIso = `${old.getFullYear()}-${String(old.getMonth() + 1).padStart(2, '0')}-${String(old.getDate()).padStart(2, '0')}`;
     // 연결된 옵션이 하나도 없는 캠페인을 먼저 (장부에 판매가 0으로 보이는 캠페인)
@@ -897,6 +902,20 @@ async function collectInventoryApi(creds) {
   await cpNote(true, 'inventory');
   return { ok: true, saved: rows.length };
 }
+// 로켓그로스 주문 API → 장부 판매(어제까지, 최근 N일). 판매분석 엑셀로 받은 날은 그대로 둔다
+async function cpOrdersSync({ days = 7 } = {}) {
+  const c = await cpReady(); if (!c) return { ok: false, error: '쿠팡 Open API 키가 없습니다 (데이터 · 설정 → 쿠팡 Open API)' };
+  const to = yesterdayIso(); const from = CP.addDaysIso(to, -(Math.max(1, Math.min(90, days)) - 1));
+  try {
+    const r = await CP.rgOrders(c, from, to); const byDay = CP.ordersByDay(r.orders);
+    const d = await S.load(); const res = CP.salesFromOrders(d, byDay, { from, to, names: cpNames(d) });
+    let rows = 0; for (const [day, m] of Object.entries(res.days)) { d.sales[day] = m; rows += Object.keys(m).length; }
+    d.apiSalesMeta = { at: new Date().toISOString().slice(0, 16), from, to, rows, orders: r.orders.length, kept: res.kept };
+    await S.save(d); await cpNote(true, 'orders');
+    await log(`[주문 API] ${from} ~ ${to} 로켓그로스 주문 ${r.orders.length}건 → 판매 ${rows}줄 저장 (${r.pages}번 호출)${res.kept.length ? ` · 판매분석 엑셀로 받은 ${res.kept.length}일은 그대로 둠` : ''}`);
+    return { ok: true, rows, orders: r.orders.length, from, to, kept: res.kept.length };
+  } catch (e) { await cpNote(false, 'orders', e.message); await log(`[주문 API] 실패: ${e.message}`); return { ok: false, error: e.message }; }
+}
 async function inventoryRun(manual = false) {
   const s = await getSettings(); const api = await cpReady();
   if (!api && !s.invUrl) return manual ? { ok: false, error: "재고 화면 주소가 비어 있습니다 (또는 데이터·설정에서 쿠팡 Open API 키를 넣으세요)" } : null;
@@ -928,6 +947,7 @@ setInterval(() => { if (rtRunning || autoRunning || job.running || ipRunning || 
 // 15분마다: 실시간 ROAS 를 받을 시각인데 이번 시각 기록이 없으면(정시 알람을 놓쳤거나 실패) 지금 받는다
 async function rtWatch() {
   try {
+    if (apiOnlyOn(await getSettings())) return;
     const s = await getSettings(); const now = new Date(); const h = now.getHours();
     if (!s.realtimeEnabled || h < Number(s.realtimeFrom) || h > Number(s.realtimeTo) || now.getMinutes() < 5) return;
     if (rtRunning || autoRunning || job.running || await chrome.alarms.get('realtime-retry').catch(() => null)) return;
@@ -945,6 +965,7 @@ async function rtRetryLater(h, minutes, why) {
 }
 async function realtimeRun(manual = false, retry = false) {
   const s = await getSettings(); const h = new Date().getHours();
+  if (apiOnlyOn(s)) return { ok: false, skipped: true, error: API_ONLY_MSG };
   if (!manual && (!s.realtimeEnabled || h < Number(s.realtimeFrom) || h > Number(s.realtimeTo))) return { ok: false, skipped: true };
   if (retry) { const st = (await chrome.storage.local.get(RT.KEY_RT))[RT.KEY_RT] || {}; if ((st[RT.todayIso()] || []).some((x) => x.hour === h)) return { ok: true, skipped: true }; }   // 이번 시각은 이미 받음
   if (rtRunning || autoRunning || job.running) {
@@ -980,6 +1001,7 @@ async function realtimeRun(manual = false, retry = false) {
   } finally { rtRunning = false; }
 }
 async function scheduleRealtime() {
+  if (apiOnlyOn(await getSettings())) { for (const n of ['realtime', 'rt-watch', 'realtime-retry']) await chrome.alarms.clear(n).catch(() => {}); return; }
   const s = await getSettings(); await chrome.alarms.clear('realtime'); await chrome.alarms.clear('rt-watch');
   if (!s.realtimeEnabled) return;
   await chrome.alarms.create('rt-watch', { delayInMinutes: 15, periodInMinutes: 15 });
@@ -989,6 +1011,19 @@ async function scheduleRealtime() {
 async function beforeAutoTime(s) { const [hh, mm] = String(s.autoTime || '13:00').split(':').map(Number); const n = new Date(); return n.getHours() * 60 + n.getMinutes() < hh * 60 + mm; }
 async function runAuto(dateOverride, kinds = null) {
   const s0 = await getSettings();
+  if (apiOnlyOn(s0)) {   // 화면 수집 대신: 공식 API(재고·주문) 와 백업만
+    if (dateOverride) return [{ ok: false, error: API_ONLY_MSG }];
+    if (autoRunning) return [{ ok: false, error: '이미 진행 중' }];
+    autoRunning = true; const out = [];
+    try {
+      if (await cpReady()) { const r = await inventoryRun(); out.push({ kind: 'inventory', ok: !!r?.ok }); const o = await cpOrdersSync().catch((e) => ({ ok: false, error: e.message })); out.push({ kind: 'orders', ...o }); }
+      else await log('[API 전용] Open API 키가 없어 자동으로 받을 것이 없습니다 (데이터 · 설정 → 쿠팡 Open API)');
+      try { const d = await S.load(); const ap = S.applyMarginRules(d); if (ap.length) { await S.save(d); await log(`[마진] 기억해 둔 소싱계산기 이름으로 새 옵션 ${ap.length}개에 마진을 넣었습니다`); } } catch { /* 무시 */ }
+      await autoBackup('API 수집 뒤');
+      await chrome.storage.local.set({ lastAuto: { at: Date.now(), date: yesterdayIso(), ok: true, reportOk: null, detail: `API 전용: ${out.map((r) => `${r.kind} ${r.ok ? '성공' : '실패'}`).join(', ') || '받을 것 없음'}` } });
+    } finally { autoRunning = false; }
+    return out;
+  }
   if (!kinds) kinds = s0.reportEnabled ? ['sales', 'ads', 'report'] : ['sales', 'ads'];
   // 예약 시각 전에는 어제 값을 받지 않는다 (오전엔 쿠팡 숫자가 덜 잡힘). 크롬이 꺼져 있다 켜지면 놓친 알람이 바로 울리는데 그때도 마찬가지
   if (!dateOverride && await beforeAutoTime(s0)) { await log(`[자동] 지금은 예약 시각(${s0.autoTime}) 전이라 어제(${yesterdayIso()}) 수집을 하지 않습니다. 예약 시각 이후 매시간 점검에서 실행됩니다`); return [{ ok: false, error: `예약 시각(${s0.autoTime}) 전` }]; }
@@ -1178,6 +1213,7 @@ async function purgeEarlyYesterday() {
 // 재고는 하루 한 번: 주소가 있는데 오늘 재고가 아직 없으면(13시 자동 수집이 꺼져 있거나, 주소를 그 뒤에 넣었거나, 실패) 매시간 점검에서 읽는다 (하루 3번까지)
 async function inventoryCatchUp() {
   try {
+    if (apiOnlyOn(await getSettings()) && !(await cpReady())) return;
     const s = await getSettings(); if (!s.invUrl && !(await cpReady())) return; const h = new Date().getHours(); if (h < 9 || h > 22) return;
     if (rtRunning || autoRunning || job.running) return;
     const t = RT.todayIso(); const d = await S.loadLight(); if ((d.inventory || {})[t]) return;
@@ -1214,6 +1250,7 @@ async function collectCompetitor(c, s) {
   } finally { await close(); }
 }
 async function competitorRun(manual = false, onlyId = null) {
+  if (apiOnlyOn(await getSettings())) return { ok: false, error: API_ONLY_MSG };
   if (compRunning) return { ok: false, error: '경쟁사를 읽는 중입니다' };
   compRunning = true;
   try {
@@ -1309,6 +1346,7 @@ function ipFillFormInPage(values, files, submit) {
 }
 async function waitTabLoaded(tabId, ms = 30000) { const t0 = Date.now(); while (Date.now() - t0 < ms) { const t = await chrome.tabs.get(tabId).catch(() => null); if (!t) return false; if (t.status === 'complete') return true; await sleep(400); } return false; }
 async function ipReadForm() {
+  if (apiOnlyOn(await getSettings())) return { ok: false, error: API_ONLY_MSG + ' — 웹폼에 직접 붙여 넣을 글은 미리보기에서 복사하세요' };
   if (!(await chrome.permissions.contains({ origins: [IPR.IP_ORIGIN] }))) return { ok: false, error: '판매자 지원센터 사이트 접근 허용이 필요합니다', needPermission: true };
   const tab = await chrome.tabs.create({ url: IPR.IP_FORM_URL, active: false });
   try {
@@ -1323,6 +1361,7 @@ async function ipReadForm() {
 let ipRunning = false;
 // 신고: 대상마다 웹폼을 새 탭으로 열어 채우고(제출까지 또는 채우기만), 기록을 남긴다
 async function ipFile({ templateId, targets, submit, force = false }) {
+  if (apiOnlyOn(await getSettings())) return { ok: false, error: API_ONLY_MSG + ' — 웹폼에 직접 붙여 넣을 글은 미리보기에서 복사하세요' };
   if (ipRunning) return { ok: false, error: '신고를 진행 중입니다' };
   if (!(await chrome.permissions.contains({ origins: [IPR.IP_ORIGIN] }))) return { ok: false, error: '판매자 지원센터 사이트 접근 허용이 필요합니다', needPermission: true };
   ipRunning = true; const results = [];
@@ -1376,6 +1415,7 @@ async function hourlyCheck() {
 }
 let lastLoginWarnAt = 0;
 async function checkLogin(s) {
+  if (apiOnlyOn(s)) return;
   for (const [kind, url0] of [['sales', s.salesUrl], ['ads', s.adsUrl]]) {
     const url = url0.replace(/\{date\}/g, yesterdayIso());
     let tab = null;
@@ -1422,6 +1462,7 @@ chrome.runtime.onStartup.addListener(() => { tick('startup'); fixUrls(); schedul
 
 // 크롬이 꺼져 있어서 정해진 시각을 놓쳤으면, 켜진 뒤 한 번 따라잡는다.
 async function catchUp() {
+  if (apiOnlyOn(await getSettings())) return;
   const s = await getSettings();
   if (!s.autoEnabled) return;
   const { lastAuto } = await chrome.storage.local.get('lastAuto');
@@ -1433,8 +1474,9 @@ async function catchUp() {
   await log(`[자동] 놓친 ${y} 수집을 지금 따라잡습니다`);
   await runAuto();
 }
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && (ch.autoEnabled || ch.autoTime)) scheduleAlarm(); if (area === 'sync' && (ch.realtimeEnabled || ch.realtimeFrom || ch.realtimeTo)) scheduleRealtime(); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.apiOnly) scheduleRealtime(); if (area === 'sync' && (ch.autoEnabled || ch.autoTime)) scheduleAlarm(); if (area === 'sync' && (ch.realtimeEnabled || ch.realtimeFrom || ch.realtimeTo)) scheduleRealtime(); });
 async function retryAuto() {
+  if (apiOnlyOn(await getSettings())) return;
   const { autoRetry } = await chrome.storage.local.get('autoRetry');
   if (!autoRetry || autoRetry.date !== yesterdayIso()) return;
   await log(`[자동] 다시 시도 (${autoRetry.count}/${RETRY_MAX}): ${autoRetry.kinds.map((k) => KIND_NAME[k]).join('·')}`);
@@ -1490,8 +1532,10 @@ chrome.downloads.onChanged.addListener(async (delta) => {
 //  크롬이 확장 카드에 '파일 이름을 지정하지 못했습니다' 경고를 띄워 고장으로 보였다. 앱 안 업데이트는 그 확장들을 잠깐 끄고 받는다)
 function notify(message) { try { const p = chrome.notifications.create({ type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: '쿠팡 광고계산기', message }); if (p && p.catch) p.catch(() => {}); } catch { /* 무시 */ } }
 
+const SCREEN_JOBS = new Set(['collectRange', 'collectDate', 'collectReport', 'collectReportRange', 'campaignOptions', 'registerExcludes', 'testUrl', 'competitorNow', 'realtimeNow']);
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
+    if (SCREEN_JOBS.has(msg.type) && apiOnlyOn(await getSettings())) { sendResponse(msg.type === 'collectRange' ? { ok: false, error: API_ONLY_MSG } : { ok: false, error: API_ONLY_MSG, results: {} }); return; }
     if (msg.type === 'downloadBlob') {
       sendResponse({ ok: true });
       const key = `${msg.size || 0}|${String(msg.data || '').slice(0, 64)}`;
@@ -1520,6 +1564,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     else if (msg.type === 'inventoryNow') { if (rtRunning || autoRunning || job.running) sendResponse({ ok: false, error: '다른 수집 중입니다. 끝난 뒤 다시 누르세요' }); else { autoRunning = true; try { sendResponse(await inventoryRun(true)); } finally { autoRunning = false; } } }
     else if (msg.type === 'realtimeNow') { sendResponse(await realtimeRun(true)); }
     else if (msg.type === 'cpApiSave') { const { cpApi: cur = {} } = await chrome.storage.local.get('cpApi'); const nx = { vendorId: String(msg.vendorId || '').trim().toUpperCase(), accessKey: String(msg.accessKey || '').trim() || cur.accessKey || '', secretKey: String(msg.secretKey || '').trim() || cur.secretKey || '' }; await chrome.storage.local.set({ cpApi: nx }); await log(`[Open API] 키 저장 (업체코드 ${nx.vendorId}, Access Key …${nx.accessKey.slice(-4)})`); sendResponse({ ok: CP.credsOk(nx) }); }
+    else if (msg.type === 'cpOrdersSync') { sendResponse(await cpOrdersSync({ days: msg.days || 30 })); }
     else if (msg.type === 'cpApiClear') { await chrome.storage.local.remove(['cpApi', 'cpApiLast']); await log('[Open API] 저장된 키를 지웠습니다'); sendResponse({ ok: true }); }
     else if (msg.type === 'cpApiStatus') { const { cpApi = {}, cpApiLast = null } = await chrome.storage.local.get(['cpApi', 'cpApiLast']); sendResponse({ vendorId: cpApi.vendorId || '', accessTail: cpApi.accessKey ? cpApi.accessKey.slice(-4) : '', hasSecret: !!cpApi.secretKey, ok: CP.credsOk(cpApi), perm: await chrome.permissions.contains({ origins: [CP.CP_ORIGIN] }).catch(() => false), last: cpApiLast }); }
     else if (msg.type === 'cpApiTest') {

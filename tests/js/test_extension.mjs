@@ -1927,3 +1927,15 @@ console.log('extension logic: all checks passed');
   assert.deepEqual(r.items.map((x) => [x.from, x.status, x.prev]), [['', 'change', 6947]]);
   console.log("effective date '처음부터' replaces the margin from the beginning: all checks passed");
 }
+
+// 주문 API → 장부 판매: 엑셀·화면으로 받은 날은 그대로, API 날만 채움
+{
+  const CP = await import('../../extension/lib/cpapi.js');
+  const d = { sales: { '2026-12-02': { 111: { option_id: '111', revenue: 9000, quantity: 1, source: undefined } } } };
+  const byDay = CP.ordersByDay([{ paidAt: Date.UTC(2026, 11, 2, 3), orderItems: [{ vendorItemId: 111, salesQuantity: 1, unitSalesPrice: '9900', productName: 'DUGN 리본' }] }, { paidAt: Date.UTC(2026, 11, 3, 3), orderItems: [{ vendorItemId: 111, salesQuantity: 2, unitSalesPrice: '9900', productName: 'DUGN 리본' }, { vendorItemId: 222, salesQuantity: 1, unitSalesPrice: '5000' }] }]);
+  const r = CP.salesFromOrders(d, byDay, { from: '2026-12-02', to: '2026-12-04', names: { 111: { product_name: 'DUGN 리본', option_name: 'DUGN 리본, 레드' } } });
+  assert.deepEqual(r.kept, ['2026-12-02']); assert.deepEqual(Object.keys(r.days), ['2026-12-03', '2026-12-04']);
+  assert.deepEqual([r.days['2026-12-03']['111'].revenue, r.days['2026-12-03']['111'].quantity, r.days['2026-12-03']['111'].option_name, r.days['2026-12-03']['111'].sales_type, r.days['2026-12-03']['111'].source], [19800, 2, 'DUGN 리본, 레드', '로켓그로스', 'api']);
+  assert.deepEqual(r.days['2026-12-04'], {});   // 주문이 없는 날은 빈 날
+  console.log('Rocket Growth orders API fills ledger sales without touching Excel days: all checks passed');
+}

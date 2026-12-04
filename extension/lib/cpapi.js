@@ -92,7 +92,7 @@ export function registeredZeroRows(reg, haveIds) {
 }
 // 로켓그로스 주문 (결제일 기준, 한 번에 최대 30일 → 나눠 부름)
 const ymd = (iso) => iso.replace(/-/g, '');
-const addDaysIso = (iso, n) => { const x = new Date(iso + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+export const addDaysIso = (iso, n) => { const x = new Date(iso + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 export function dateChunks(from, to, span = 30) { const out = []; for (let a = from; a <= to; a = addDaysIso(a, span)) { const b = addDaysIso(a, span - 1); out.push([a, b < to ? b : to]); } return out; }
 export async function rgOrders(creds, from, to, { fetchImpl, gap = PAGE_GAP_MS, maxPages = 500 } = {}) {
   const out = []; let pages = 0;
@@ -134,4 +134,20 @@ export function ordersByDay(orders) {
     }
   }
   return out;
+}
+
+// 주문 API 로 받은 날짜별 옵션 판매(ordersByDay) → 장부 판매 행 (로켓그로스). names: 옵션ID → 이름
+// 이미 판매분석 엑셀·화면으로 받은 날(source 가 api 가 아닌 줄이 있는 날)은 그대로 둔다 (그쪽이 판매자배송·방문자까지 있어 더 자세함)
+export function salesFromOrders(d, byDay, { from, to, names = {} }) {
+  const out = {}; const kept = [];
+  for (let day = from; day <= to; day = addDaysIso(day, 1)) {
+    const cur = d.sales?.[day] || {}; if (Object.values(cur).some((x) => x.source !== 'api')) { kept.push(day); continue; }
+    const m = byDay[day] || {}; const rows = {};
+    for (const x of Object.values(m)) {
+      const n = names[x.option_id] || {};
+      rows[x.option_id] = { date: day, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', category: '', sales_type: '로켓그로스', revenue: x.revenue, orders: x.orders, quantity: x.quantity, visitors: 0, views: 0, carts: 0, conversion: 0, returns: null, cancels: null, gross_qty: null, source: 'api' };
+    }
+    out[day] = rows;
+  }
+  return { days: out, kept };
 }
