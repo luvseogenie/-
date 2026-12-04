@@ -1939,3 +1939,44 @@ console.log('extension logic: all checks passed');
   assert.deepEqual(r.days['2026-12-04'], {});   // 주문이 없는 날은 빈 날
   console.log('Rocket Growth orders API fills ledger sales without touching Excel days: all checks passed');
 }
+
+// 반품·취소 API: 개인정보는 버리고, 완료된 반품·취소 수량을 그 주문의 결제일 판매에서 뺌
+{
+  const CP = await import('../../extension/lib/cpapi.js');
+  const raw = [{ receiptId: 1, orderId: 900, receiptType: 'RETURN', receiptStatus: 'RETURNS_COMPLETED', createdAt: '2026-12-03T10:00:00', requesterName: '홍길동', requesterPhoneNumber: '010-0000-0000', requesterAddress: '서울', returnItems: [{ vendorItemId: 111, cancelCount: 1, purchaseCount: 2 }] }];
+  const slim = CP.slimReturns(raw, 'RETURN');
+  assert.deepEqual(slim, [{ orderId: '900', option_id: '111', qty: 1, type: 'RETURN', status: 'RETURNS_COMPLETED', at: '2026-12-03' }]);
+  assert.ok(!JSON.stringify(slim).includes('홍길동') && !JSON.stringify(slim).includes('010'));
+  const orders = [{ orderId: 900, paidAt: Date.UTC(2026, 11, 2, 3), orderItems: [{ vendorItemId: 111, salesQuantity: 2, unitSalesPrice: '9,900' }] }, { orderId: 901, paidAt: Date.UTC(2026, 11, 2, 4), orderItems: [{ vendorItemId: 111, salesQuantity: 1, unitSalesPrice: '9900' }, { vendorItemId: 222, salesQuantity: 1, unitSalesPrice: '5000' }] }];
+  const net = CP.netOrdersByDay(orders, [...slim, { orderId: '901', option_id: '222', qty: 3, type: 'CANCEL' }, { orderId: '555', option_id: '111', qty: 1, type: 'RETURN' }]);
+  const a = net.byDay['2026-12-02']['111'], b = net.byDay['2026-12-02']['222'];
+  assert.deepEqual([a.quantity, a.revenue, a.returns, a.gross_qty, b.quantity, b.revenue, b.cancels], [2, 19800, 1, 3, 0, 0, 1]);   // 취소 3개라도 주문 수량(1)까지만
+  assert.deepEqual([net.matched, net.unmatched], [2, 1]);
+  const r = CP.salesFromOrders({ sales: {} }, net.byDay, { from: '2026-12-02', to: '2026-12-02' });
+  assert.deepEqual([r.days['2026-12-02']['111'].returns, r.days['2026-12-02']['111'].gross_qty, r.days['2026-12-02']['222'].cancels], [1, 3, 1]);
+  // 호출: 반품완료(CC) 와 취소(CANCEL) 를 따로, 다음 쪽(nextToken)까지
+  const calls = []; const fetchImpl = async (url) => { const u = new URL(url); calls.push(Object.fromEntries(u.searchParams)); const tok = u.searchParams.get('nextToken'); const st = u.searchParams.get('status');
+    const data = st === 'CC' ? (tok ? [] : raw) : [{ orderId: 901, receiptType: 'CANCEL', receiptStatus: 'CANCEL_COMPLETED', createdAt: '2026-12-03', returnItems: [{ vendorItemId: 222, cancelCount: 1 }] }];
+    return new Response(JSON.stringify({ code: 200, data, nextToken: st === 'CC' && !tok ? 'p2' : '' }), { status: 200 }); };
+  const rr = await CP.returnsRange({ vendorId: 'A1', accessKey: 'k', secretKey: 's' }, '2026-12-01', '2026-12-04', { fetchImpl, gap: 0 });
+  assert.deepEqual(calls.map((c) => [c.status || '', c.cancelType || '', c.nextToken || '', c.createdAtFrom]), [['CC', '', '', '2026-12-01'], ['CC', '', 'p2', '2026-12-01'], ['', 'CANCEL', '', '2026-12-01']]);
+  assert.deepEqual(rr.returns.map((x) => [x.orderId, x.type, x.qty]), [['900', 'RETURN', 1], ['901', 'CANCEL', 1]]);
+  console.log('returns API subtracts completed returns/cancels from the paid day without keeping PII: all checks passed');
+}
+
+// 판매가 확인: 상품 조회 API 의 로켓그로스 판매가 → 지난번과 비교, 새 마진 제안
+{
+  const CP = await import('../../extension/lib/cpapi.js');
+  const fetchImpl = async (url) => { const id = new URL(url).pathname.split('/').pop();
+    const data = id === '10' ? { sellerProductName: 'DUGN 리본', statusName: '승인완료', items: [{ itemName: '레드', rocketGrowthItemData: { vendorItemId: 111, priceData: { salePrice: 12900, originalPrice: 15000 } } }, { itemName: '판매자배송', marketPlaceItemData: { vendorItemId: 999 } }] } : { sellerProductName: 'DUGN 가방', items: [{ itemName: '블랙', rocketGrowthItemData: { vendorItemId: 222, priceData: { salePrice: 5000 } } }] };
+    return new Response(JSON.stringify({ code: 'SUCCESS', data }), { status: 200 }); };
+  const pp = await CP.productPrices({ vendorId: 'A1', accessKey: 'k', secretKey: 's' }, ['10', '20'], { fetchImpl, gap: 0 });
+  assert.deepEqual(pp.prices.map((x) => [x.option_id, x.price]), [['111', 12900], ['222', 5000]]);
+  assert.deepEqual(Object.keys(pp.items), ['111', '222']); assert.equal(pp.items['111'].product_id, '10');
+  const first = CP.priceChanges({}, pp.prices, '2026-12-03'); assert.equal(first.changes.length, 0);   // 처음은 기록만
+  const second = CP.priceChanges(first.prices, [{ option_id: '111', price: 11900 }, { option_id: '222', price: 5000 }], '2026-12-04');
+  assert.deepEqual(second.changes.map((x) => [x.option_id, x.from, x.to, x.date]), [['111', 12900, 11900, '2026-12-04']]);
+  assert.deepEqual(second.prices['111'], { price: 11900, since: '2026-12-04', prev: 12900 }); assert.equal(second.prices['222'].since, '2026-12-03');
+  assert.equal(CP.marginAfterPrice(3000, 12900, 11900), Math.round(3000 - 1000 * (1 - 0.108 * 1.1)));   // 1000원 내리면 마진 881원 줄어듦
+  console.log('product API sale-price changes are detected with a suggested margin: all checks passed');
+}

@@ -888,7 +888,8 @@ async function collectInventoryApi(creds) {
   // 내가 등록한 로켓그로스 옵션 목록 (반품·중고 재판매 옵션은 등록 목록에 없음 → 재고에서 뺀다)
   let reg = null, regPages = 0, regErr = '';
   try { const pr = await CP.rgProductsAll(creds); reg = CP.rgItemsFromProducts(pr.products); regPages = pr.pages; } catch (e) { regErr = e.message; }
-  const d = await S.load(); const all = CP.inventoryRowsFromApi(r.items, cpNames(d)); const date = RT.todayIso();
+  const d = await S.load();
+  if ((!reg || !Object.keys(reg).length) && d.rgItems?.items && Object.keys(d.rgItems.items).length) reg = d.rgItems.items; const all = CP.inventoryRowsFromApi(r.items, cpNames(d)); const date = RT.todayIso();
   if (!all.length) throw new Error(`Open API 재고가 0개입니다 (${r.pages}쪽)`);
   const { keep: kept, resale } = CP.splitResale(all, reg, d.invResaleKeep);
   const zero = CP.registeredZeroRows(reg, kept.map((x) => x.option_id)).map((x) => { const n = cpNames(d)[x.option_id]; return n ? { ...x, product_name: n.product_name || x.product_name, option_name: n.option_name || x.option_name, product_id: n.product_id || x.product_id } : x; });
@@ -907,14 +908,39 @@ async function cpOrdersSync({ days = 7 } = {}) {
   const c = await cpReady(); if (!c) return { ok: false, error: '쿠팡 Open API 키가 없습니다 (데이터 · 설정 → 쿠팡 Open API)' };
   const to = yesterdayIso(); const from = CP.addDaysIso(to, -(Math.max(1, Math.min(90, days)) - 1));
   try {
-    const r = await CP.rgOrders(c, from, to); const byDay = CP.ordersByDay(r.orders);
-    const d = await S.load(); const res = CP.salesFromOrders(d, byDay, { from, to, names: cpNames(d) });
+    const r = await CP.rgOrders(c, from, to);
+    // 반품·취소 (완료된 것만). 고객 이름·전화·주소는 받자마자 버리고 주문번호·옵션ID·수량만 쓴다
+    let rt = { returns: [], pages: 0 }, rtErr = '';
+    try { rt = await CP.returnsRange(c, from, RT.todayIso()); } catch (e) { rtErr = e.message; }
+    const net = CP.netOrdersByDay(r.orders, rt.returns);
+    const d = await S.load(); const res = CP.salesFromOrders(d, net.byDay, { from, to, names: cpNames(d) });
     let rows = 0; for (const [day, m] of Object.entries(res.days)) { d.sales[day] = m; rows += Object.keys(m).length; }
-    d.apiSalesMeta = { at: new Date().toISOString().slice(0, 16), from, to, rows, orders: r.orders.length, kept: res.kept };
+    const nRet = rt.returns.filter((x) => x.type === 'RETURN').reduce((a, x) => a + x.qty, 0), nCan = rt.returns.filter((x) => x.type === 'CANCEL').reduce((a, x) => a + x.qty, 0);
+    d.apiSalesMeta = { at: new Date().toISOString().slice(0, 16), from, to, rows, orders: r.orders.length, kept: res.kept, returns: { ret: nRet, cancel: nCan, matched: net.matched, unmatched: net.unmatched, error: rtErr } };
     await S.save(d); await cpNote(true, 'orders');
     await log(`[주문 API] ${from} ~ ${to} 로켓그로스 주문 ${r.orders.length}건 → 판매 ${rows}줄 저장 (${r.pages}번 호출)${res.kept.length ? ` · 판매분석 엑셀로 받은 ${res.kept.length}일은 그대로 둠` : ''}`);
-    return { ok: true, rows, orders: r.orders.length, from, to, kept: res.kept.length };
+    await log(rtErr ? `[반품 API] 실패 (판매에서 반품을 빼지 못함): ${rtErr}` : `[반품 API] 완료된 반품 ${nRet}개 · 취소 ${nCan}개 (${rt.pages}번 호출) → 이 기간 주문과 맞춘 ${net.matched}건을 판매에서 뺌${net.unmatched ? ` · 기간 밖이거나 로켓그로스 주문이 아닌 ${net.unmatched}건은 건너뜀` : ''}`);
+    return { ok: true, rows, orders: r.orders.length, from, to, kept: res.kept.length, returns: nRet, cancels: nCan, matched: net.matched, unmatched: net.unmatched, returnsError: rtErr };
   } catch (e) { await cpNote(false, 'orders', e.message); await log(`[주문 API] 실패: ${e.message}`); return { ok: false, error: e.message }; }
+}
+// 판매가 확인: 등록한 로켓그로스 상품마다 상품 조회 API → 옵션 판매가. 바뀐 옵션은 옵션·마진 화면에 알림 (마진은 사장님이 확인 후 바꿈)
+async function cpPriceSync() {
+  const c = await cpReady(); if (!c) return { ok: false, error: '쿠팡 Open API 키가 없습니다 (데이터 · 설정 → 쿠팡 Open API)' };
+  try {
+    const t0 = Date.now(); const pr = await CP.rgProductsAll(c);
+    const ids = [...new Set(pr.products.filter((p) => !/삭제/.test(p.statusName || '')).map((p) => String(p.sellerProductId ?? '')).filter(Boolean))];
+    const pp = await CP.productPrices(c, ids);
+    if (!pp.prices.length) throw new Error(pp.errors[0] || `판매가를 하나도 받지 못했습니다 (상품 ${ids.length}개)`);
+    const d = await S.load(); const today = RT.todayIso(); const first = !d.prices || !Object.keys(d.prices).length;
+    const { prices, changes } = CP.priceChanges(d.prices, pp.prices, today); d.prices = prices;
+    if (Object.keys(pp.items).length) d.rgItems = { at: today, items: pp.items };
+    const open = (d.priceChanges || []).filter((x) => !changes.some((y) => y.option_id === x.option_id));   // 같은 옵션의 예전 알림은 새 알림으로 바꿈
+    d.priceChanges = [...changes.map((x) => ({ ...x, state: 'open' })), ...open].slice(0, 500);
+    d.priceMeta = { at: new Date().toISOString().slice(0, 16), products: ids.length, options: pp.prices.length, changed: changes.length, errors: pp.errors.length };
+    await S.save(d); await cpNote(true, 'prices');
+    await log(`[판매가 API] 상품 ${ids.length}개 · 옵션 ${pp.prices.length}개 판매가 확인 (${pp.calls + pr.pages}번 호출, ${Math.round((Date.now() - t0) / 1000)}초)${first ? ' · 처음이라 지금 가격을 기준으로 기록' : changes.length ? ` · 판매가 바뀐 옵션 ${changes.length}개: ${changes.slice(0, 5).map((x) => `${x.option_id} ${x.from.toLocaleString()}→${x.to.toLocaleString()}원`).join(', ')}` : ' · 바뀐 판매가 없음'}${pp.errors.length ? ` · 실패 ${pp.errors.length}개 (예: ${pp.errors[0]})` : ''}`);
+    return { ok: true, products: ids.length, options: pp.prices.length, changed: changes.length, first };
+  } catch (e) { await cpNote(false, 'prices', e.message); await log(`[판매가 API] 실패: ${e.message}`); return { ok: false, error: e.message }; }
 }
 async function inventoryRun(manual = false) {
   const s = await getSettings(); const api = await cpReady();
@@ -1016,7 +1042,7 @@ async function runAuto(dateOverride, kinds = null) {
     if (autoRunning) return [{ ok: false, error: '이미 진행 중' }];
     autoRunning = true; const out = [];
     try {
-      if (await cpReady()) { const r = await inventoryRun(); out.push({ kind: 'inventory', ok: !!r?.ok }); const o = await cpOrdersSync().catch((e) => ({ ok: false, error: e.message })); out.push({ kind: 'orders', ...o }); }
+      if (await cpReady()) { const r = await inventoryRun(); out.push({ kind: 'inventory', ok: !!r?.ok }); const o = await cpOrdersSync({ days: 30 }).catch((e) => ({ ok: false, error: e.message })); out.push({ kind: 'orders', ...o }); const p = await cpPriceSync().catch((e) => ({ ok: false, error: e.message })); out.push({ kind: 'prices', ...p }); }
       else await log('[API 전용] Open API 키가 없어 자동으로 받을 것이 없습니다 (데이터 · 설정 → 쿠팡 Open API)');
       try { const d = await S.load(); const ap = S.applyMarginRules(d); if (ap.length) { await S.save(d); await log(`[마진] 기억해 둔 소싱계산기 이름으로 새 옵션 ${ap.length}개에 마진을 넣었습니다`); } } catch { /* 무시 */ }
       await autoBackup('API 수집 뒤');
@@ -1565,6 +1591,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     else if (msg.type === 'realtimeNow') { sendResponse(await realtimeRun(true)); }
     else if (msg.type === 'cpApiSave') { const { cpApi: cur = {} } = await chrome.storage.local.get('cpApi'); const nx = { vendorId: String(msg.vendorId || '').trim().toUpperCase(), accessKey: String(msg.accessKey || '').trim() || cur.accessKey || '', secretKey: String(msg.secretKey || '').trim() || cur.secretKey || '' }; await chrome.storage.local.set({ cpApi: nx }); await log(`[Open API] 키 저장 (업체코드 ${nx.vendorId}, Access Key …${nx.accessKey.slice(-4)})`); sendResponse({ ok: CP.credsOk(nx) }); }
     else if (msg.type === 'cpOrdersSync') { sendResponse(await cpOrdersSync({ days: msg.days || 30 })); }
+    else if (msg.type === 'cpPriceSync') { sendResponse(await cpPriceSync()); }
     else if (msg.type === 'cpApiClear') { await chrome.storage.local.remove(['cpApi', 'cpApiLast']); await log('[Open API] 저장된 키를 지웠습니다'); sendResponse({ ok: true }); }
     else if (msg.type === 'cpApiStatus') { const { cpApi = {}, cpApiLast = null } = await chrome.storage.local.get(['cpApi', 'cpApiLast']); sendResponse({ vendorId: cpApi.vendorId || '', accessTail: cpApi.accessKey ? cpApi.accessKey.slice(-4) : '', hasSecret: !!cpApi.secretKey, ok: CP.credsOk(cpApi), perm: await chrome.permissions.contains({ origins: [CP.CP_ORIGIN] }).catch(() => false), last: cpApiLast }); }
     else if (msg.type === 'cpApiTest') {

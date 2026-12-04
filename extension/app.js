@@ -1548,6 +1548,28 @@ function mxSrcRender({ rows, list, source, file = '', remember = false, box = '#
   };
 }
 // 옵션 화면: 기억해 둔 이름과 비슷하지만 확실하지 않은 새 옵션 → 골라 달라고
+// 판매가가 바뀐 옵션 (Open API 판매가 확인): 마진 = 판매가 − 수수료·물류비(부가세 포함) − 원가 → 판매가 차이 × (1 − 수수료×1.1) 만큼 마진이 바뀜
+function priceFee() { try { const v = Number(localStorage.getItem('priceFee')); return v > 0 && v < 50 ? v : 10.8; } catch { return 10.8; } }
+function renderPriceChanges() {
+  const el = $('#opt-price'); if (!el) return;
+  const open = (DATA.priceChanges || []).filter((x) => x.state === 'open'); if (!open.length) { el.innerHTML = ''; return; }
+  const lk = S.marginLookup(DATA); const o = Object.fromEntries(DATA.options.map((x) => [x.option_id, x])); const facts = S.optionFacts(DATA); const fee = priceFee() / 100;
+  const rows = open.map((x) => { const cur = lk(x.option_id, x.date); return { ...x, cur, sug: cur ? Math.round(cur + (x.to - x.from) * (1 - fee * 1.1)) : '' }; }).sort((a, b) => (b.cur ? 1 : 0) - (a.cur ? 1 : 0) || (o[a.option_id]?.campaign || '').localeCompare(o[b.option_id]?.campaign || ''));
+  const nm = (x) => esc([facts[x.option_id]?.product || x.product_name || o[x.option_id]?.product_name || '', facts[x.option_id]?.option_name || x.name || ''].filter(Boolean).join(' · ').slice(0, 70));
+  el.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:8px;border-color:#f0c36d"><b>💲 판매가가 바뀐 옵션 ${rows.length}개</b> <span class="sub">쿠팡 Open API 판매가 확인 (${esc(DATA.priceMeta?.at?.replace('T', ' ') || '')}). 새 마진 = 지금 마진 + 판매가 차이 × (1 − 수수료 × 1.1). 수수료 <input id="pc-fee" type="number" step="0.1" value="${priceFee()}" style="width:56px">% · 적용일은 바뀐 걸 알아챈 날이라 실제로 바꾼 날과 하루쯤 다를 수 있으니 고쳐 쓰세요.</span>
+    <div class="tablewrap" style="max-height:300px;margin-top:6px"><table><thead><tr><th><input type="checkbox" id="pc-all" checked></th><th class="l">캠페인</th><th class="l">옵션ID</th><th class="l">상품 · 옵션</th><th>판매가</th><th>지금 마진</th><th>새 마진</th><th class="l">적용일</th><th></th></tr></thead><tbody>${rows.map((x) => `<tr data-pc="${esc(x.option_id)}"><td><input type="checkbox" data-pc-on ${x.cur ? 'checked' : ''}></td><td class="l sub">${esc(o[x.option_id]?.campaign || '')}</td><td class="l num">${esc(x.option_id)}</td><td class="l">${nm(x)}</td><td class="num">${fmtInt(x.from)} → <b>${fmtInt(x.to)}</b> <span class="sub">(${x.to > x.from ? '+' : ''}${fmtInt(x.to - x.from)})</span></td><td class="num sub">${x.cur ? fmtInt(x.cur) : '-'}</td><td><input type="number" data-pc-m value="${x.sug}" style="width:80px" placeholder="직접"></td><td><input type="date" data-pc-d value="${esc(x.date)}"></td><td><button class="btn sm" data-pc-skip>무시</button></td></tr>`).join('')}</tbody></table></div>
+    <div class="row" style="margin-top:6px;gap:6px"><button class="btn primary sm" id="pc-apply">고른 옵션 마진 바꾸기</button><button class="btn sm" id="pc-skip-all">모두 무시</button><span class="sub">마진이 없던 옵션은 새 마진을 직접 적어야 저장됩니다.</span></div></div>`;
+  const done = async (ids, state, set) => { const dd = await reload(); let n = 0; for (const c of dd.priceChanges || []) if (c.state === 'open' && ids.includes(c.option_id)) { if (set) { const v = set[c.option_id]; if (!v) continue; S.setMargin(dd, c.option_id, v.m, v.d, `판매가 ${c.from}→${c.to}원`); } c.state = state; n++; } await S.save(dd); await reload(); renderFoot(); renderOptions(); return n; };
+  $('#pc-fee').onchange = () => { try { localStorage.setItem('priceFee', String(Number($('#pc-fee').value) || 10.8)); } catch { /* 무시 */ } renderPriceChanges(); };
+  $('#pc-all').onchange = () => { for (const c of el.querySelectorAll('[data-pc-on]')) c.checked = $('#pc-all').checked; };
+  for (const b of el.querySelectorAll('[data-pc-skip]')) b.onclick = () => done([b.closest('tr').dataset.pc], 'ignored');
+  $('#pc-skip-all').onclick = async () => { if (!confirm(`판매가 알림 ${rows.length}개를 모두 무시할까요? (마진은 그대로)`)) return; await done(rows.map((x) => x.option_id), 'ignored'); };
+  $('#pc-apply').onclick = async () => {
+    const set = {}; for (const tr of el.querySelectorAll('tr[data-pc]')) { if (!tr.querySelector('[data-pc-on]').checked) continue; const m = Number(tr.querySelector('[data-pc-m]').value); const d = tr.querySelector('[data-pc-d]').value; if (Number.isFinite(m) && tr.querySelector('[data-pc-m]').value !== '' && d) set[tr.dataset.pc] = { m, d }; }
+    const ids = Object.keys(set); if (!ids.length) { msg('#opt-msg', '바꿀 옵션을 고르고 새 마진을 적어 주세요', 'err'); return; }
+    const n = await done(ids, 'done', set); msg('#opt-msg', `판매가가 바뀐 옵션 ${n}개의 마진을 바꿨습니다 (적용일부터)`, 'ok');
+  };
+}
 function renderRuleSuggest() {
   const el = $('#opt-mx-rule'); if (!el) return; if ($('#opt-mx-box').innerHTML) { el.innerHTML = ''; return; }
   const sug = S.marginRuleSuggestions(DATA).filter((x) => !x.sure);
@@ -1601,7 +1623,7 @@ $('#opt-mx-file').onchange = async (ev) => {
   } catch (e) { $('#opt-mx-box').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 };
 function renderOptions() {
-  const d = DATA; try { renderRuleSuggest(); } catch (e) { console.warn(e); }
+  const d = DATA; try { renderRuleSuggest(); } catch (e) { console.warn(e); } try { renderPriceChanges(); } catch (e) { console.warn(e); }
   const nUnlisted = renderUnlisted();
   const lookup = S.marginLookup(d); const todayIso = localIso(today);
   const since = addDays(localIso(yday), -29); const soldRecently = new Set(); const soldQty = {};
@@ -2241,7 +2263,8 @@ $('#cp-save').onclick = async () => {
 };
 $('#set-invApiFallback').onchange = async () => { await chrome.storage.sync.set({ invApiFallback: $('#set-invApiFallback').checked }); msg('#cp-msg', '저장했습니다', 'ok'); };
 $('#set-apiOnly').onchange = async () => { const on = $('#set-apiOnly').checked; if (!on && !confirm('API 전용 모드를 끄면 쿠팡 화면 자동 수집(매일 수집·실시간 등)이 다시 켜집니다. 쿠팡 정책상 제재될 수 있습니다. 끌까요?')) { $('#set-apiOnly').checked = true; return; } await chrome.storage.sync.set({ apiOnly: on }); toast(on ? 'API 전용 모드: 쿠팡 화면 자동 수집을 멈췄습니다' : 'API 전용 모드를 껐습니다'); renderAutoBanner(); };
-$('#cp-orders').onclick = async () => { const b = $('#cp-orders'); b.disabled = true; msg('#cp-orders-msg', '주문을 받는 중… (최근 30일, 1분쯤)'); const r = await chrome.runtime.sendMessage({ type: 'cpOrdersSync', days: 30 }).catch((e) => ({ ok: false, error: e.message })); b.disabled = false; msg('#cp-orders-msg', r?.ok ? `${r.from} ~ ${r.to} 주문 ${r.orders}건 → 판매 ${r.rows}줄${r.kept ? ` (엑셀로 받은 ${r.kept}일은 그대로)` : ''}` : r?.error || '실패', r?.ok ? 'ok' : 'err'); await reload(); renderFoot(); };
+$('#cp-orders').onclick = async () => { const b = $('#cp-orders'); b.disabled = true; msg('#cp-orders-msg', '주문을 받는 중… (최근 30일, 1분쯤)'); const r = await chrome.runtime.sendMessage({ type: 'cpOrdersSync', days: 30 }).catch((e) => ({ ok: false, error: e.message })); b.disabled = false; msg('#cp-orders-msg', r?.ok ? `${r.from} ~ ${r.to} 주문 ${r.orders}건 → 판매 ${r.rows}줄${r.kept ? ` (엑셀로 받은 ${r.kept}일은 그대로)` : ''}${r.returnsError ? ` · 반품 목록 실패: ${r.returnsError}` : ` · 반품 ${r.returns}개·취소 ${r.cancels}개 중 ${r.matched}건 뺌`}` : r?.error || '실패', r?.ok ? 'ok' : 'err'); await reload(); renderFoot(); };
+$('#cp-prices').onclick = async () => { const b = $('#cp-prices'); b.disabled = true; msg('#cp-prices-msg', '판매가를 확인하는 중… (상품 수에 따라 몇 분)'); const r = await chrome.runtime.sendMessage({ type: 'cpPriceSync' }).catch((e) => ({ ok: false, error: e.message })); b.disabled = false; msg('#cp-prices-msg', r?.ok ? `상품 ${r.products}개 · 옵션 ${r.options}개 확인${r.first ? ' — 처음이라 지금 가격을 기준으로 기록했습니다' : r.changed ? ` — 판매가 바뀐 옵션 ${r.changed}개 (옵션·마진 화면)` : ' — 바뀐 판매가 없음'}` : r?.error || '실패', r?.ok ? 'ok' : 'err'); await reload(); };
 $('#cp-clear').onclick = async () => { if (!confirm('저장된 Open API 키를 지울까요? (재고는 다시 윙 화면으로 읽습니다)')) return; await chrome.runtime.sendMessage({ type: 'cpApiClear' }); msg('#cp-msg', '지웠습니다', 'ok'); loadCpApi(); };
 async function loadLogin() {
   try { const l = await chrome.runtime.sendMessage({ type: 'loginStatus' }); $('#login-enabled').checked = !!l.enabled; $('#login-id').value = l.id || ''; $('#login-pw').value = ''; $('#login-pw').placeholder = l.hasPw ? '비밀번호 저장됨 (바꿀 때만 입력)' : '비밀번호'; const on = l.enabled && l.hasPw; $('#login-sub').innerHTML = on ? '<span class="dot" style="background:#1baf7a"></span><b style="color:#1baf7a">켜짐</b>' : '<span class="dot" style="background:#d03b3b"></span><b style="color:#d03b3b">꺼짐</b>' + (l.enabled && !l.hasPw ? ' <span class="sub">(비밀번호가 없어 동작 안 함)</span>' : ''); } catch { /* 무시 */ }

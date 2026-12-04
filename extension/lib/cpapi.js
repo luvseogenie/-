@@ -145,9 +145,87 @@ export function salesFromOrders(d, byDay, { from, to, names = {} }) {
     const m = byDay[day] || {}; const rows = {};
     for (const x of Object.values(m)) {
       const n = names[x.option_id] || {};
-      rows[x.option_id] = { date: day, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', category: '', sales_type: '로켓그로스', revenue: x.revenue, orders: x.orders, quantity: x.quantity, visitors: 0, views: 0, carts: 0, conversion: 0, returns: null, cancels: null, gross_qty: null, source: 'api' };
+      rows[x.option_id] = { date: day, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', category: '', sales_type: '로켓그로스', revenue: x.revenue, orders: x.orders, quantity: x.quantity, visitors: 0, views: 0, carts: 0, conversion: 0, returns: x.returns ?? null, cancels: x.cancels ?? null, gross_qty: x.gross_qty ?? null, source: 'api' };
     }
     out[day] = rows;
   }
   return { days: out, kept };
 }
+
+// ---- 반품·취소 (반품/취소 요청 목록 API): 완료된 반품(CC)과 취소만, 주문번호로 그 주문의 결제일 판매에서 뺀다 ----
+// 응답의 이름·전화번호·주소는 쓰지도 저장하지도 않는다 (주문번호 · 옵션ID · 수량 · 상태 · 접수 시각만)
+export const RETURNS = (v) => `/v2/providers/openapi/apis/api/v6/vendors/${encodeURIComponent(v)}/returnRequests`;
+export function slimReturns(list, type) {
+  const out = [];
+  for (const r of list || []) for (const it of r?.returnItems || []) {
+    const oid = String(it?.vendorItemId ?? ''); const q = Number(it?.cancelCount) || 0; if (!oid || !q) continue;
+    out.push({ orderId: String(r.orderId ?? ''), option_id: oid, qty: q, type: type || r.receiptType || '', status: r.receiptStatus || '', at: String(r.createdAt || '').slice(0, 10) });
+  }
+  return out;
+}
+export async function returnsRange(creds, from, to, { fetchImpl, gap = PAGE_GAP_MS, maxPages = 200 } = {}) {
+  const out = []; let pages = 0;
+  for (const [a, b] of dateChunks(from, to)) {
+    for (const q of [{ status: 'CC' }, { cancelType: 'CANCEL' }]) {   // 반품완료 · 취소
+      let token = null;
+      do {
+        if (pages) await sleep(gap);
+        const j = await cpGet(creds, RETURNS(creds.vendorId.trim()), { createdAtFrom: a, createdAtTo: b, ...q, ...(token ? { nextToken: token } : {}), maxPerPage: 50 }, { fetchImpl });
+        out.push(...slimReturns(j.data, q.cancelType ? 'CANCEL' : 'RETURN')); pages++;
+        const nt = j.nextToken ? String(j.nextToken) : null; token = nt && nt !== token ? nt : null;
+      } while (token && pages < maxPages);
+    }
+  }
+  const seen = new Set(); return { returns: out.filter((x) => { const k = `${x.orderId}|${x.option_id}|${x.type}|${x.qty}|${x.at}`; if (seen.has(k)) return false; seen.add(k); return true; }), pages };
+}
+// 주문 + 반품·취소 → 날짜별 옵션 판매 (반품·취소 수량을 그 주문의 결제일에서 뺌)
+export function netOrdersByDay(orders, returns) {
+  const byDay = ordersByDay(orders); const idx = {};
+  for (const o of orders || []) {
+    const t = Number(o?.paidAt); if (!Number.isFinite(t)) continue;
+    const e = (idx[String(o.orderId)] ||= { day: new Date(t + 9 * 3600000).toISOString().slice(0, 10), items: {} });
+    for (const it of o.orderItems || []) {
+      const oid = String(it?.vendorItemId ?? ''); if (!oid || oid === '0') continue;
+      const x = (e.items[oid] ||= { qty: 0, unit: 0 }); x.qty += Number(it.salesQuantity) || 0; x.unit = Number(String(it.unitSalesPrice ?? '').replace(/,/g, '')) || x.unit;
+    }
+  }
+  let matched = 0, unmatched = 0;
+  for (const r of returns || []) {
+    const o = idx[r.orderId]; const it = o?.items[r.option_id]; const row = o && byDay[o.day]?.[r.option_id];
+    if (!row || !it) { unmatched++; continue; }
+    const q = Math.min(r.qty, it.qty); if (!q) continue; it.qty -= q;
+    if (row.gross_qty == null) row.gross_qty = row.quantity;
+    row.quantity -= q; row.revenue -= q * it.unit; row.returns = (row.returns || 0) + (r.type === 'RETURN' ? q : 0); row.cancels = (row.cancels || 0) + (r.type === 'CANCEL' ? q : 0); matched++;
+  }
+  return { byDay, matched, unmatched };
+}
+
+// ---- 판매가 (상품 조회 API: 로켓그로스 옵션의 priceData.salePrice) ----
+export async function productPrices(creds, sellerProductIds, { fetchImpl, gap = PAGE_GAP_MS } = {}) {
+  const out = []; let n = 0; const errs = []; const items = {};
+  for (const id of sellerProductIds) {
+    if (n++) await sleep(gap);
+    try {
+      const j = await cpGet(creds, `${SELLER_PRODUCTS}/${encodeURIComponent(id)}`, {}, { fetchImpl });
+      const p0 = j?.data || {};
+      for (const it of p0.items || []) {
+        const rg = it?.rocketGrowthItemData; const vid = rg?.vendorItemId; if (vid == null || vid === '') continue;
+        items[String(vid)] = { product_id: String(id), product_name: p0.sellerProductName || '', option_name: it.itemName || '', status: p0.statusName || '' };
+        const p = Number(rg?.priceData?.salePrice); if (Number.isFinite(p) && p > 0) out.push({ option_id: String(vid), price: p, sellerProductId: String(id), name: it.itemName || '', product_name: p0.sellerProductName || '' });
+      }
+    } catch (e) { errs.push(`${id}: ${e.message}`); if (/IP|키가 맞지/.test(e.message)) break; }
+  }
+  return { prices: out, items, errors: errs, calls: n };
+}
+// 지난 판매가와 비교 → 바뀐 옵션 (처음 보는 옵션은 기록만)
+export function priceChanges(prev, list, today) {
+  const prices = { ...(prev || {}) }; const changes = [];
+  for (const x of list) {
+    const p = prices[x.option_id];
+    if (p && p.price !== x.price) changes.push({ option_id: x.option_id, from: p.price, to: x.price, date: today, name: x.name || '', product_name: x.product_name || '' });
+    if (!p || p.price !== x.price) prices[x.option_id] = { price: x.price, since: today, prev: p ? p.price : null };
+  }
+  return { prices, changes };
+}
+// 판매가가 바뀌면 마진도 바뀐다: 마진 = 판매가 − (판매가×수수료 + 물류비)×1.1 − 원가 → 차이 = 가격 차이 × (1 − 수수료×1.1)
+export const marginAfterPrice = (margin, from, to, fee = 0.108) => Math.round((Number(margin) || 0) + (to - from) * (1 - fee * 1.1));
