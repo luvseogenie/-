@@ -1,5 +1,5 @@
 // 옵션별 마진을 엑셀로 주고받기: 양식(지금 마진이 채워진 표) 내려받기 → '새 마진'·'적용일' 채워 올리기
-import { marginLookup, cleanIdPublic as cleanId } from './store.js';
+import { marginLookup, cleanIdPublic as cleanId, nameTokens, optionPartOf, sameNameTokens, optionNameFor, marginHistory, optionFacts } from './store.js';
 export const MARGIN_HEAD = ['캠페인', '옵션ID', '상품명', '옵션명', '지금 마진', '새 마진', '적용일', '메모'];
 export const MARGIN_GUIDE = [
   ['마진 엑셀 쓰는 법'],
@@ -54,4 +54,40 @@ export function parseMarginRecords(records, d, { year, knownIds } = {}) {
     items.push({ option_id: id, margin: mv, from, note: kNote ? String(r[kNote] || '') : '', status: !prev ? 'new' : prev.margin === mv ? 'same' : 'change', prev: prev ? prev.margin : null });
   });
   return { items: items.filter(Boolean), unknown: [...new Set(unknown)], bad, cols: { id: kId, margin: kMargin, from: kFrom || null } };
+}
+
+// ---- 소싱계산기 시트(C열 이름 · 해외사입 '마진' 칸)로 바로: 옵션명 낱말이 똑같은 옵션에 마진 ----
+// rows: 시트의 [[칸…]…]. 머리글에 '마진' 이 여러 번이면 마지막(해외사입) 칸, 이름은 '키워드'·'옵션'·'상품명' 칸
+export function parseSourcingMargins(rows) {
+  const norm = (v) => String(v ?? '').replace(/\s+/g, '');
+  let hr = -1, mc = -1, nc = -1;
+  for (let i = 0; i < Math.min(rows.length, 8); i++) { const r = rows[i] || []; r.forEach((v, j) => { if (norm(v) === '마진') { hr = i; mc = Math.max(mc, j); } }); }
+  for (let i = 0; i <= Math.max(hr, 0) && i < 8; i++) (rows[i] || []).forEach((v, j) => { if (nc < 0 && /키워드|옵션명|상품명/.test(norm(v))) nc = j; });
+  if (hr < 0 || mc < 0 || nc < 0) return null;
+  const out = [];
+  for (const r of rows.slice(hr + 1)) {
+    const name = String(r?.[nc] ?? '').replace(/ /g, ' ').replace(/\s+/g, ' ').trim(); const m = Number(r?.[mc]);
+    if (!name || !Number.isFinite(m) || !m) continue;
+    out.push({ name, margin: Math.round(m), tokens: nameTokens(name) });
+  }
+  return out;
+}
+// 목록의 옵션과 짝짓기 → items(parseMarginRecords 와 같은 모양) + 아직 목록에 없는 이름(unmatched)
+export function matchSourcingMargins(d, list, today) {
+  const facts = optionFacts(d); const lookup = marginLookup(d); const items = [], used = new Set();
+  for (const o of d.options || []) {
+    const t = nameTokens(optionPartOf(optionNameFor(d, facts, o))); if (t.length < 2) continue;
+    const hit = list.filter((x) => sameNameTokens(x.tokens, t)); if (hit.length !== 1) continue;
+    const s = hit[0]; used.add(s.name);
+    const has = marginHistory(d, o.option_id).length; const cur = lookup(o.option_id, today);
+    const from = has ? today : ''; if (has && cur === s.margin) { items.push({ option_id: o.option_id, margin: s.margin, from, note: `소싱계산기: ${s.name}`, status: 'same', prev: cur }); continue; }
+    items.push({ option_id: o.option_id, margin: s.margin, from, note: `소싱계산기: ${s.name}`, status: has ? 'change' : 'new', prev: has ? cur : null });
+  }
+  return { items, unmatched: list.filter((x) => !used.has(x.name)) };
+}
+// 기억해 둘 이름 규칙 합치기 (같은 낱말 묶음이면 새 값으로)
+export function mergeMarginRules(rules, add, today) {
+  const out = [...(rules || [])];
+  for (const x of add) { if ((x.tokens || []).length < 2) continue; const i = out.findIndex((r) => sameNameTokens(r.tokens, x.tokens)); const r = { name: x.name, tokens: x.tokens, margin: x.margin, from: '', at: today }; if (i >= 0) out[i] = r; else out.push(r); }
+  return out.slice(-500);
 }

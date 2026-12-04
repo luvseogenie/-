@@ -511,6 +511,7 @@ export function applyPendingCampaignOptions(d, camp) {
   }
   if (moved.length) { const when = new Date().toISOString().slice(0, 10); d.relinks = [...(d.relinks || []), ...moved.map((x) => ({ ...x, at: '', when, why: 'adcenter' }))].slice(-300); }
   const pr = pruneToCampaignOptions(d, camp);
+  applyMarginRules(d);   // 기억해 둔 마진 이름(소싱계산기) 이 맞는 새 옵션에는 마진을 바로 넣는다
   return { moved, added, removed: pr.removed };
 }
 // 확인 대기 목록을 반영하면 무엇이 바뀌는지 (미리 보기). 빠지는 옵션이 없고, 옮기는 것도 모음(AI) 캠페인·캠페인 없음에서 오는 것뿐이면 '안전' → 바로 반영해도 된다
@@ -835,6 +836,23 @@ export function unmappedOptionIds(d) {
   const ids = new Set();
   for (const day of Object.values(d.sales)) for (const id of Object.keys(day)) if (!mapped.has(id)) ids.add(id);
   return [...ids].sort();
+}
+// ---- 마진 이름 규칙: 옵션ID 를 아직 모를 때(새 캠페인) 소싱계산기 이름으로 마진을 기억해 두었다가, 이름이 같은 옵션이 목록에 들어오면 넣는다 ----
+// 이름 비교는 낱말 묶음이 똑같을 때만 (순서·쉼표·띄어쓰기 무시): '체크 레드 루돌프 2.5cm 4.57m 1개' = '1개, 4.57m, 체크 레드 루돌프 2.5cm'
+export const nameTokens = (s) => [...new Set(String(s || '').replace(/ /g, ' ').split(/[\s,]+/).map((t) => t.trim().toLowerCase()).filter(Boolean))].sort();
+export const optionPartOf = (name) => { const s = String(name || ''); return s.includes(',') ? s.slice(s.indexOf(',') + 1) : s; };
+export const sameNameTokens = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+export function optionNameFor(d, facts, o) { return facts[o.option_id]?.option_name || o.product_name || ''; }
+export function applyMarginRules(d, facts = null) {
+  const rules = d.marginRules || []; if (!rules.length) return [];
+  facts ||= optionFacts(d); const out = [];
+  for (const o of d.options || []) {
+    if (marginHistory(d, o.option_id).length) continue;   // 이미 마진이 있는 옵션은 건드리지 않음
+    const t = nameTokens(optionPartOf(optionNameFor(d, facts, o))); if (t.length < 2) continue;
+    const r = rules.find((x) => sameNameTokens(x.tokens, t)); if (!r) continue;
+    setMargin(d, o.option_id, r.margin, r.from || '', `소싱계산기: ${r.name}`); out.push({ option_id: o.option_id, campaign: o.campaign, margin: r.margin, name: r.name });
+  }
+  return out;
 }
 export function marginHistory(d, option_id) {
   return d.margins.filter((m) => m.option_id === option_id).sort((a, b) => a.effective_from.localeCompare(b.effective_from));

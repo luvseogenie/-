@@ -1118,6 +1118,7 @@ async function runAutoInner(dateOverride, kinds) {
     } catch (e) { await log(`[자동] 지난 날 광고 보고서 보충 실패: ${e.message}`); }
   }
   if (!dateOverride) await refreshCampaignOptions();
+  if (!dateOverride) { try { const d = await S.load(); const ap = S.applyMarginRules(d); if (ap.length) { await S.save(d); await log(`[마진] 기억해 둔 소싱계산기 이름으로 새 옵션 ${ap.length}개에 마진을 넣었습니다: ${ap.slice(0, 6).map((x) => `${x.name} ${x.margin}원`).join(', ')}${ap.length > 6 ? ' …' : ''}`); } } catch (e) { await log(`[마진] 이름 규칙 적용 실패: ${e.message}`); } }
   if (!dateOverride) await inventoryRun();   // 로켓그로스 재고 (주소를 넣어 둔 경우)
   if (!dateOverride) await autoBackup('자동 수집 뒤');
   return results;

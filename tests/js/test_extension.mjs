@@ -1854,3 +1854,22 @@ console.log('extension logic: all checks passed');
   const r2 = MX.parseMarginRecords(recs, d, { year: 2026 }); assert.ok(r2.items.every((x) => x.status === 'same'));   // 같은 파일을 다시 올리면 바뀔 것 없음
   console.log('margin Excel template and upload with effective dates: all checks passed');
 }
+
+// 소싱계산기 시트로 바로 마진 · 목록에 아직 없는 이름은 기억했다가 새 캠페인 옵션이 들어오면 자동으로
+{
+  const MX = await import('../../extension/lib/marginsheet.js'); const S2 = await import('../../extension/lib/store.js');
+  const rows = [[null], [null, 'No.', '소싱 상품\n메인 키워드', '시즌', '적정원가 계산', null, null, null, '국내사입', null, null, null, null, null, '해외사입'], [null, null, null, null, '판매가격', '쿠팡 판매수수료', '물류', '적정원가', '링크', '원가', '국내 최종원가', '마진', '마진율', '제로 ROAS', '링크', '원가', 'KR 원가', '최종원가', '마진'],
+    [null, 1, '비치타올', '시즌', 7900, 0.108, 2800, 400, '', 3400, 6480, 481.48, 0.06, 18, '', 6.3, 1890, 4970, 1991.48], [null, 2, '체크 레드 루돌프 2.5cm 4.57m 1개', '시즌', 9900, 0.108, 2650, 1400, '', '', 2915, 5808.88, 0.5, 1.8, '', 2.4, 840, 3755, 3813.88], [null, 3, '1개 구츄리 1.0cm 25YD', '시즌', 9900, 0.108, 2650, 1400, '', '', 2915, 5808.88, 0.5, 1.8, '', 2.4, 840, 3755, 4968.88], [null, 133, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 0]];
+  const list = MX.parseSourcingMargins(rows);
+  assert.deepEqual(list.map((x) => [x.name, x.margin]), [['비치타올', 1991], ['체크 레드 루돌프 2.5cm 4.57m 1개', 3814], ['1개 구츄리 1.0cm 25YD', 4969]]);   // 해외사입(마지막 '마진' 칸), 원 단위 반올림
+  const d = { options: [{ option_id: '71a', campaign: '71 리본', product_name: 'DUGN 크리스마스 포장 리본, 1개, 4.57m, 체크 레드 루돌프 2.5cm' }, { option_id: '71b', campaign: '71 리본', product_name: 'DUGN 크리스마스 포장 리본, 1개, 4.57m, 체크 그린 루돌프 2.5cm' }], margins: [], sales: {} };
+  const m = MX.matchSourcingMargins(d, list, '2026-12-04');
+  assert.deepEqual(m.items.map((x) => [x.option_id, x.margin, x.from, x.status]), [['71a', 3814, '', 'new']]); assert.deepEqual(m.unmatched.map((x) => x.name), ['비치타올', '1개 구츄리 1.0cm 25YD']);
+  d.marginRules = MX.mergeMarginRules([], m.unmatched, '2026-12-04'); assert.deepEqual(d.marginRules.map((x) => x.name), ['1개 구츄리 1.0cm 25YD']);   // 낱말 하나짜리(비치타올)는 기억하지 않음
+  // 다음 날 72번 옵션이 광고센터에서 들어옴 → 이름이 같은 옵션에 마진이 자동으로
+  d.pendingCampaignOptions = { '72 리본': { at: '2026-12-05', via: 'data', options: [{ option_id: '72a', name: 'DUGN 크리스마스 포장 리본, 1개, 25YD, 구츄리 1.0cm' }, { option_id: '72b', name: 'DUGN 크리스마스 포장 리본, 1개, 25YD, 구츄리 2.0cm' }] } };
+  S2.applyPendingCampaignOptions(d, '72 리본');
+  const lk = S2.marginLookup(d); assert.equal(lk('72a', '2026-12-05'), 4969); assert.equal(lk('72b', '2026-12-05'), 0);
+  S2.setMargin(d, '72b', 999, '', 'x'); d.marginRules.push({ name: '1개 구츄리 2.0cm 25YD', tokens: S2.nameTokens('1개 구츄리 2.0cm 25YD'), margin: 4899, from: '' }); S2.applyMarginRules(d); assert.equal(S2.marginLookup(d)('72b', '2026-12-05'), 999);   // 이미 마진이 있으면 건드리지 않음
+  console.log('sourcing sheet margins and remembered names for new campaigns: all checks passed');
+}
