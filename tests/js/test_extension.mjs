@@ -1917,3 +1917,13 @@ console.log('extension logic: all checks passed');
   assert.deepEqual(d.linkHistory.a.map((x) => [x.campaign, x.until]), [[C18, '2026-12-01']]);
   console.log('margin upload moves options off inactive old campaigns: all checks passed');
 }
+
+// 적용일 '처음부터' 라고 쓰면 마진이 있던 옵션도 처음부터 바꿈
+{
+  const MX = await import('../../extension/lib/marginsheet.js');
+  const C71 = '71. 리본'; const d = { options: [{ option_id: 'x', campaign: C71, product_name: 'n' }], margins: [{ option_id: 'x', effective_from: '', margin: 6947, note: '' }], sales: {} };
+  const r = MX.parseMarginRecords([{ 캠페인: C71, 옵션ID: 'x', '새 마진': 4304, 적용일: '처음부터' }], d, { year: 2026 });
+  MX.planCampaignMoves(d, r.items, { names: [C71], status: { [C71]: 'running' }, startOf: () => '2026-12-01', today: '2026-12-04' });
+  assert.deepEqual(r.items.map((x) => [x.from, x.status, x.prev]), [['', 'change', 6947]]);
+  console.log("effective date '처음부터' replaces the margin from the beginning: all checks passed");
+}

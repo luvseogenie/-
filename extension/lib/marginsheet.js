@@ -5,7 +5,7 @@ export const MARGIN_GUIDE = [
   ['마진 엑셀 쓰는 법'],
   ['1. "마진 입력" 시트에서 바꿀 옵션의 "새 마진" 칸에 원 단위 숫자를 넣습니다 (예: 1200). 비워 둔 줄은 그대로 둡니다.'],
   ['2. "적용일" 에 그 마진을 쓰기 시작한 날을 넣습니다 (예: 2026-12-01). 그 날부터 장부에 그 마진이 쓰입니다. 그 전 날짜는 예전 마진 그대로.'],
-  ['   적용일을 비우면 "처음부터" 그 마진으로 봅니다 (지난 날짜 장부도 모두 바뀜).'],
+  ['   적용일을 비우면: 마진이 없던 옵션은 "처음부터", 이미 마진이 있던 옵션은 지금 운영 중인 캠페인의 시작일부터. 꼭 처음부터 바꾸려면 적용일에 "처음부터" 라고 쓰세요.'],
   ['3. 같은 옵션을 여러 줄로 넣으면 날짜마다 마진이 바뀌는 이력이 됩니다 (예: 11-01 부터 900, 12-01 부터 1200). 줄을 복사해서 붙이면 됩니다.'],
   ['4. 옵션ID 는 고치지 마세요. 캠페인·상품명·옵션명·지금 마진 칸은 보기용이라 고쳐도 반영되지 않습니다.'],
   ['5. 다 채우면 광고계산기 → 캠페인 · 옵션 → "마진 엑셀 올리기" 로 올리고, 미리보기를 확인한 뒤 저장합니다.'],
@@ -22,6 +22,7 @@ export function marginTemplateRows(d, options, today, facts = {}) {
 // 날짜 칸: 엑셀 날짜 숫자 · 2026-12-01 · 2026.12.1 · 2026/12/1 · 12/1(올해) · 20261201
 export function parseDateCell(v, year = new Date().getFullYear()) {
   if (v == null || v === '') return '';
+  if (/처음/.test(String(v))) return '';   // '처음부터'
   if (typeof v === 'number' || /^\d{5}(\.\d+)?$/.test(String(v).trim())) {
     const n = Number(v); if (n > 20000 && n < 80000) { const t = new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000); return t.toISOString().slice(0, 10); }
   }
@@ -51,7 +52,7 @@ export function parseMarginRecords(records, d, { year, knownIds } = {}) {
     const key = `${id}|${from}`; if (seen.has(key)) items.splice(seen.get(key), 1, null);   // 같은 옵션·같은 날짜가 두 줄이면 아래 줄
     seen.set(key, items.length);
     const prev = (d.margins || []).find((m) => m.option_id === id && m.effective_from === from);
-    items.push({ option_id: id, margin: mv, from, fromSet: !!from, note: kNote ? String(r[kNote] || '') : '', status: !prev ? 'new' : prev.margin === mv ? 'same' : 'change', prev: prev ? prev.margin : null, campaign: kCamp ? String(r[kCamp] || '').trim() : '' });
+    items.push({ option_id: id, margin: mv, from, fromSet: kFrom ? String(r[kFrom] ?? '').trim() !== '' : false, note: kNote ? String(r[kNote] || '') : '', status: !prev ? 'new' : prev.margin === mv ? 'same' : 'change', prev: prev ? prev.margin : null, campaign: kCamp ? String(r[kCamp] || '').trim() : '' });
   });
   const uq = new Map(); for (const u of unknown) uq.set(`${u.option_id}|${u.from}`, u);
   return { items: items.filter(Boolean), unknown: [...new Set(unknown.map((u) => u.option_id))], unknownItems: [...uq.values()], bad, cols: { id: kId, margin: kMargin, from: kFrom || null } };
