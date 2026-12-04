@@ -1520,6 +1520,41 @@ $('#opt-mx-dl').onclick = async () => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = `마진입력_${tag}_${localIso(today)}.xlsx`; a.click();
 };
 let mxParsed = null;
+// 소싱계산기(또는 기억해 둔 이름)로 짝짓기 화면: 확실한 짝은 미리 골라 두고, 애매한 줄은 '확인 필요' 로 직접 고르게
+function mxSrcRender({ rows, list, source, file = '', remember = false, box = '#opt-mx-box' }) {
+  const o = Object.fromEntries(DATA.options.map((x) => [x.option_id, x])); const facts = S.optionFacts(DATA);
+  const nm = (id) => esc(S.optionPartOf(facts[id]?.option_name || o[id]?.product_name || '').trim().slice(0, 70) || id);
+  const corder = S.sortCampaigns([...new Set(rows.map((r) => r.campaign))]); const sorted = [...rows].sort((a, b) => (corder.indexOf(a.campaign) - corder.indexOf(b.campaign)) || (Number(a.sure) - Number(b.sure)));   // 캠페인 순, 그 안에서 노란 줄 먼저
+  const nSure = rows.filter((r) => r.sure).length, nAsk = rows.length - nSure;
+  const optList = (r) => { const top = r.ranked.map((x) => x.name); const rest = list.map((x) => x.name).filter((n) => !top.includes(n)); return `<option value="">(넣지 않음)</option>${r.ranked.map((x, i) => `<option value="${esc(x.name)}" ${r.pick === x.name ? 'selected' : ''}>${i === 0 && !r.sure ? '추천 · ' : ''}${esc(x.name)} — ${fmtInt(x.margin)}원 (${Math.round(x.score * 100)}%)</option>`).join('')}${rest.length ? `<option disabled>── 그 밖의 이름 ──</option>${rest.map((n) => { const x = list.find((y) => y.name === n); return `<option value="${esc(n)}">${esc(n)} — ${fmtInt(x.margin)}원</option>`; }).join('')}` : ''}`; };
+  $(box).innerHTML = `<div class="card" style="padding:10px 12px"><b>${esc(source)}로 마진 넣기</b> <span class="sub">${esc(file)} · 확실한 짝 ${nSure} · 확인 필요 ${nAsk}</span>
+    <div class="sub" style="margin-top:4px">옵션명과 소싱계산기 이름을 비교했습니다 (치수·길이·개수는 같아야 하고, 25YD = 22.86m · 1.0cm = 1cm · 띄어쓰기·순서는 무시). <b style="color:#b45309">노란 줄</b>은 확실하지 않아 비워 두었으니 칸에서 골라 주세요. 마진이 없던 옵션은 처음부터, 있던 옵션은 오늘부터.</div>
+    ${nAsk ? `<div class="row" style="margin-top:4px;gap:6px"><button class="btn sm" id="mx-src-suggest">노란 줄 모두 추천대로 고르기</button></div>` : ''}
+    <div class="tablewrap" style="max-height:420px;margin-top:6px"><table><thead><tr><th class="l">캠페인</th><th class="l">옵션ID</th><th class="l">옵션</th><th>지금 마진</th><th class="l">소싱계산기 짝 (마진)</th></tr></thead><tbody>${sorted.map((r) => `<tr style="${r.sure ? '' : 'background:#fff7e0'}"><td class="l sub">${esc(r.campaign)}</td><td class="l num">${esc(r.option_id)}</td><td class="l">${nm(r.option_id)}</td><td class="num sub">${r.cur ? fmtInt(r.cur) : '-'}</td><td class="l"><select data-mx-opt="${esc(r.option_id)}" data-mx-top="${esc(r.ranked[0]?.name || '')}" style="max-width:460px">${optList(r)}</select></td></tr>`).join('')}</tbody></table></div>
+    ${remember ? `<label class="chk" style="margin-top:6px"><input type="checkbox" id="opt-mx-remember" checked> 아무 옵션과도 짝짓지 않은 이름은 기억해 두었다가, 새 캠페인 옵션이 들어오면 확실한 것은 자동으로 넣고 애매한 것은 이 화면처럼 골라 달라고 알리기</label>` : ''}
+    <div class="row" style="margin-top:6px;gap:6px"><button class="btn primary sm" id="mx-src-apply">고른 짝으로 마진 저장</button><button class="btn sm" id="mx-src-close">닫기</button><span class="sub" id="mx-src-n"></span></div></div>`;
+  const count = () => { $('#mx-src-n').textContent = `${$$(`${box} [data-mx-opt]`).filter((x) => x.value).length}개 옵션에 넣음`; };
+  $$(`${box} [data-mx-opt]`).forEach((x) => x.onchange = count); count();
+  const sg = $('#mx-src-suggest'); if (sg) sg.onclick = () => { $$(`${box} [data-mx-opt]`).forEach((x) => { if (!x.value && x.dataset.mxTop) x.value = x.dataset.mxTop; }); count(); };
+  $('#mx-src-close').onclick = () => { $(box).innerHTML = ''; };
+  $('#mx-src-apply').onclick = async () => {
+    const picks = Object.fromEntries($$(`${box} [data-mx-opt]`).map((x) => [x.dataset.mxOpt, x.value]));
+    const { items, unmatched } = MX.sourcingItems(rows, picks, list, localIso(today));
+    const dd = await reload(); let n = 0;
+    for (const x of items) { if (x.status === 'same') continue; S.setMargin(dd, x.option_id, x.margin, x.from, x.note); n++; }
+    const rem = remember && $('#opt-mx-remember')?.checked; if (rem) dd.marginRules = MX.mergeMarginRules(dd.marginRules, unmatched.map((x) => ({ name: x.name, margin: x.margin, tokens: S.nameTokens(x.name) })), localIso(today));
+    await S.save(dd); await reload(); $(box).innerHTML = ''; renderFoot(); renderOptions(); msg('#opt-msg', `마진 ${n}개를 저장했습니다${rem ? ` · 아직 짝이 없는 이름 ${dd.marginRules.length}개를 기억해 둠` : ''}`, 'ok');
+  };
+}
+// 옵션 화면: 기억해 둔 이름과 비슷하지만 확실하지 않은 새 옵션 → 골라 달라고
+function renderRuleSuggest() {
+  const el = $('#opt-mx-rule'); if (!el) return; if ($('#opt-mx-box').innerHTML) { el.innerHTML = ''; return; }
+  const sug = S.marginRuleSuggestions(DATA).filter((x) => !x.sure);
+  if (!sug.length) { el.innerHTML = (DATA.marginRules || []).length ? `<div class="sub" style="margin-bottom:6px">기억해 둔 소싱계산기 이름 ${DATA.marginRules.length}개 — 새 캠페인 옵션이 들어오면 마진을 넣습니다 <a href="#" id="mx-rules-clear">지우기</a></div>` : ''; const c = $('#mx-rules-clear'); if (c) c.onclick = async (ev) => { ev.preventDefault(); if (!confirm('기억해 둔 이름을 모두 지울까요?')) return; const dd = await reload(); dd.marginRules = []; await S.save(dd); await reload(); renderOptions(); }; return; }
+  const list = DATA.marginRules.map((r) => ({ name: r.name, margin: r.margin }));
+  el.innerHTML = `<div class="notice" style="margin-bottom:6px">🔎 새로 들어온 옵션 ${sug.length}개가 기억해 둔 소싱계산기 이름과 비슷하지만 확실하지 않습니다 <button class="btn sm" id="mx-rule-open">짝 골라 마진 넣기</button></div>`;
+  $('#mx-rule-open').onclick = () => { const o = Object.fromEntries(DATA.options.map((x) => [x.option_id, x])); mxSrcRender({ rows: sug.map((x) => ({ option_id: x.option_id, campaign: o[x.option_id]?.campaign || '', ranked: x.ranked, pick: '', sure: false, has: false, cur: 0 })), list, source: '기억해 둔 소싱계산기 이름' }); el.innerHTML = ''; };
+}
 $('#opt-mx-file').onchange = async (ev) => {
   const fl = ev.target.files[0]; ev.target.value = ''; if (!fl) return;
   try {
@@ -1529,7 +1564,7 @@ $('#opt-mx-file').onchange = async (ev) => {
     if (!r || r.error || !r.items.length) {   // '새 마진' 이 비어 있으면: 같은 파일의 소싱계산기 시트(C열 이름 · 해외사입 마진)로
       const sheets = /\.xlsx$/i.test(fl.name) ? await parseXlsx(buf) : []; const sh = sheets.find((s) => /소싱/.test(s.name || '')) || sheets.find((s) => MX.parseSourcingMargins(s.rows)?.length);
       const list = sh ? MX.parseSourcingMargins(sh.rows) : null;
-      if (list?.length) { const m = MX.matchSourcingMargins(DATA, list, localIso(today)); r = { items: m.items, unknown: [], bad: [], unmatched: m.unmatched, sourcing: sh.name || '소싱계산기' }; }
+      if (list?.length) { const m = MX.matchSourcingMargins(DATA, list, localIso(today)); mxSrcRender({ rows: m.rows, list, source: `'${sh.name || '소싱계산기'}' 시트`, file: fl.name, remember: true }); return; }
       else if (r?.error) throw new Error(r.error); else if (!r) throw new Error("'옵션ID' 와 '새 마진' 칸이 있는 표나 소싱계산기 시트를 찾지 못했습니다");
     }
     mxParsed = r;
@@ -1552,7 +1587,7 @@ $('#opt-mx-file').onchange = async (ev) => {
   } catch (e) { $('#opt-mx-box').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 };
 function renderOptions() {
-  const d = DATA;
+  const d = DATA; try { renderRuleSuggest(); } catch (e) { console.warn(e); }
   const nUnlisted = renderUnlisted();
   const lookup = S.marginLookup(d); const todayIso = localIso(today);
   const since = addDays(localIso(yday), -29); const soldRecently = new Set(); const soldQty = {};

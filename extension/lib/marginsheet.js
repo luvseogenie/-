@@ -1,5 +1,5 @@
 // 옵션별 마진을 엑셀로 주고받기: 양식(지금 마진이 채워진 표) 내려받기 → '새 마진'·'적용일' 채워 올리기
-import { marginLookup, cleanIdPublic as cleanId, nameTokens, optionPartOf, sameNameTokens, optionNameFor, marginHistory, optionFacts } from './store.js';
+import { marginLookup, cleanIdPublic as cleanId, nameTokens, optionPartOf, sameNameTokens, optionNameFor, marginHistory, optionFacts, rankNames, sureOf, MATCH_MAYBE } from './store.js';
 export const MARGIN_HEAD = ['캠페인', '옵션ID', '상품명', '옵션명', '지금 마진', '새 마진', '적용일', '메모'];
 export const MARGIN_GUIDE = [
   ['마진 엑셀 쓰는 법'],
@@ -73,16 +73,28 @@ export function parseSourcingMargins(rows) {
   return out;
 }
 // 목록의 옵션과 짝짓기 → items(parseMarginRecords 와 같은 모양) + 아직 목록에 없는 이름(unmatched)
+// rows: 옵션마다 { option_id, ranked:[{name, margin, score}], pick(확실하면 그 이름), sure, has(이미 마진), cur }
+// 확실한 짝이 하나라도 있는 캠페인의 다른 옵션은 짝이 없어도 '직접 고르기' 줄로 보여 준다
 export function matchSourcingMargins(d, list, today) {
-  const facts = optionFacts(d); const lookup = marginLookup(d); const items = [], used = new Set();
+  const facts = optionFacts(d); const lookup = marginLookup(d); const rows = [];
   for (const o of d.options || []) {
-    const t = nameTokens(optionPartOf(optionNameFor(d, facts, o))); if (t.length < 2) continue;
-    const hit = list.filter((x) => sameNameTokens(x.tokens, t)); if (hit.length !== 1) continue;
-    const s = hit[0]; used.add(s.name);
-    const has = marginHistory(d, o.option_id).length; const cur = lookup(o.option_id, today);
-    const from = has ? today : ''; if (has && cur === s.margin) { items.push({ option_id: o.option_id, margin: s.margin, from, note: `소싱계산기: ${s.name}`, status: 'same', prev: cur }); continue; }
-    items.push({ option_id: o.option_id, margin: s.margin, from, note: `소싱계산기: ${s.name}`, status: has ? 'change' : 'new', prev: has ? cur : null });
+    const ranked = rankNames(optionNameFor(d, facts, o), list); const sure = sureOf(ranked);
+    rows.push({ option_id: o.option_id, campaign: o.campaign || '', ranked: ranked.slice(0, 8).map((r) => ({ name: r.x.name, margin: r.x.margin, score: r.score })), pick: sure ? sure.x.name : '', sure: !!sure, has: marginHistory(d, o.option_id).length > 0, cur: lookup(o.option_id, today) });
   }
+  const camps = new Set(rows.filter((r) => r.sure || (r.ranked[0]?.score || 0) >= MATCH_MAYBE).map((r) => r.campaign).filter(Boolean));
+  const shown = rows.filter((r) => r.sure || (r.ranked[0]?.score || 0) >= MATCH_MAYBE || (camps.has(r.campaign) && !r.has));
+  for (const x of list) delete x.parts;
+  return { rows: shown, list };
+}
+// 고른 짝 → 저장할 마진 (마진이 없던 옵션은 처음부터, 있던 옵션은 오늘부터)
+export function sourcingItems(rows, picks, list, today) {
+  const by = Object.fromEntries(list.map((x) => [x.name, x])); const items = [];
+  for (const r of rows) {
+    const name = picks[r.option_id]; const s = name && by[name]; if (!s) continue;
+    const from = r.has ? today : ''; const status = !r.has ? 'new' : r.cur === s.margin ? 'same' : 'change';
+    items.push({ option_id: r.option_id, margin: s.margin, from, note: `소싱계산기: ${s.name}`, status, prev: r.has ? r.cur : null });
+  }
+  const used = new Set(Object.values(picks).filter(Boolean));
   return { items, unmatched: list.filter((x) => !used.has(x.name)) };
 }
 // 기억해 둘 이름 규칙 합치기 (같은 낱말 묶음이면 새 값으로)

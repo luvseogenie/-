@@ -1863,7 +1863,9 @@ console.log('extension logic: all checks passed');
   const list = MX.parseSourcingMargins(rows);
   assert.deepEqual(list.map((x) => [x.name, x.margin]), [['비치타올', 1991], ['체크 레드 루돌프 2.5cm 4.57m 1개', 3814], ['1개 구츄리 1.0cm 25YD', 4969]]);   // 해외사입(마지막 '마진' 칸), 원 단위 반올림
   const d = { options: [{ option_id: '71a', campaign: '71 리본', product_name: 'DUGN 크리스마스 포장 리본, 1개, 4.57m, 체크 레드 루돌프 2.5cm' }, { option_id: '71b', campaign: '71 리본', product_name: 'DUGN 크리스마스 포장 리본, 1개, 4.57m, 체크 그린 루돌프 2.5cm' }], margins: [], sales: {} };
-  const m = MX.matchSourcingMargins(d, list, '2026-12-04');
+  const mm = MX.matchSourcingMargins(d, list, '2026-12-04'); const picks = Object.fromEntries(mm.rows.map((r) => [r.option_id, r.pick]));
+  assert.deepEqual(mm.rows.map((r) => [r.option_id, r.pick, r.sure]), [['71a', '체크 레드 루돌프 2.5cm 4.57m 1개', true], ['71b', '', false]]);   // 같은 캠페인의 짝 없는 옵션은 직접 고르기 줄
+  const m = MX.sourcingItems(mm.rows, picks, list, '2026-12-04');
   assert.deepEqual(m.items.map((x) => [x.option_id, x.margin, x.from, x.status]), [['71a', 3814, '', 'new']]); assert.deepEqual(m.unmatched.map((x) => x.name), ['비치타올', '1개 구츄리 1.0cm 25YD']);
   d.marginRules = MX.mergeMarginRules([], m.unmatched, '2026-12-04'); assert.deepEqual(d.marginRules.map((x) => x.name), ['1개 구츄리 1.0cm 25YD']);   // 낱말 하나짜리(비치타올)는 기억하지 않음
   // 다음 날 72번 옵션이 광고센터에서 들어옴 → 이름이 같은 옵션에 마진이 자동으로
@@ -1872,4 +1874,22 @@ console.log('extension logic: all checks passed');
   const lk = S2.marginLookup(d); assert.equal(lk('72a', '2026-12-05'), 4969); assert.equal(lk('72b', '2026-12-05'), 0);
   S2.setMargin(d, '72b', 999, '', 'x'); d.marginRules.push({ name: '1개 구츄리 2.0cm 25YD', tokens: S2.nameTokens('1개 구츄리 2.0cm 25YD'), margin: 4899, from: '' }); S2.applyMarginRules(d); assert.equal(S2.marginLookup(d)('72b', '2026-12-05'), 999);   // 이미 마진이 있으면 건드리지 않음
   console.log('sourcing sheet margins and remembered names for new campaigns: all checks passed');
+}
+
+// 느슨한 이름 비교: 25YD = 22.86m, 1.0cm = 1cm, 띄어쓰기·순서 무시 · 치수가 다르면 짝 아님 · 애매하면 자동으로 넣지 않음
+{
+  const S2 = await import('../../extension/lib/store.js');
+  const sc = (a, b) => S2.nameScore(S2.nameParts(a), S2.nameParts(b));
+  assert.equal(sc('1개 구츄리 1.0cm 25YD', '1개, 22.86m, 구츄리 1cm'), 1);
+  assert.equal(sc('1개 체크 레드그린 2.0cm 15YD', '체크 레드 그린 2cm 13.72m 1개'), 1);
+  assert.equal(sc('1개 프리미엄 루돌프 2.5cm 10YD', '1개, 9.14m, 루돌프 프리미엄 2.5cm'), 1);
+  assert.equal(sc('1개 구츄리 1.0cm 25YD', '1개, 22.86m, 구츄리 1.5cm'), 0);   // 폭이 다르면 0
+  assert.ok(sc('1개 스노우나이트 레드 1.5cm 25YD', '1개, 22.86m, 스노우 나이트 레드 1.5cm') >= 0.85);
+  const mid = sc('1개 솔방울 화이트 1.6cm 25YD', '1개, 22.86m, 솔방울 1.6cm');   // 낱말 하나 빠짐 → 애매
+  assert.ok(mid >= 0.45 && mid < 0.95, String(mid));
+  const d = { options: [{ option_id: 'a', campaign: '72', product_name: 'DUGN 리본, 1개, 22.86m, 구츄리 1cm' }, { option_id: 'b', campaign: '72', product_name: 'DUGN 리본, 1개, 22.86m, 소나무 1cm' }], margins: [], sales: {},
+    marginRules: [{ name: '1개 구츄리 1.0cm 25YD', margin: 4969 }, { name: '1개 소나무 화이트 1.0cm 25YD', margin: 4059 }, { name: '1개 소나무 레드 1.0cm 25YD', margin: 4058 }] };
+  const ap = S2.applyMarginRules(d); assert.deepEqual(ap.map((x) => [x.option_id, x.margin]), [['a', 4969]]);   // '소나무' 는 화이트·레드 중 어느 것인지 몰라 넣지 않음
+  const sug = S2.marginRuleSuggestions(d); assert.deepEqual(sug.map((x) => [x.option_id, x.sure, x.ranked.length]), [['b', false, 2]]);   // 대신 골라 달라고
+  console.log('fuzzy option name matching with yard/meter and manual review: all checks passed');
 }

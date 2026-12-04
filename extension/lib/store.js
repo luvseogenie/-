@@ -843,15 +843,63 @@ export const nameTokens = (s) => [...new Set(String(s || '').replace(/ /g, ' ')
 export const optionPartOf = (name) => { const s = String(name || ''); return s.includes(',') ? s.slice(s.indexOf(',') + 1) : s; };
 export const sameNameTokens = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 export function optionNameFor(d, facts, o) { return facts[o.option_id]?.option_name || o.product_name || ''; }
+// 느슨한 이름 비교: 치수(cm·mm)·길이(m, yd→m: 25YD = 22.86m)·개수(1개)는 같아야 하고, 나머지 낱말은 띄어쓰기·순서를 무시하고 비슷한 정도
+const MEAS_RE = /(\d+(?:\.\d+)?)\s*(cm|mm|yds?|야드|m|개|p)(?![a-z가-힣])/gi;
+export function nameParts(s) {
+  let t = String(s || '').replace(/ /g, ' ').toLowerCase(); const meas = {};
+  t = t.replace(MEAS_RE, (all, n, u) => {
+    const v = Number(n); let k, x;
+    if (u === 'cm') { k = 'cm'; x = v; } else if (u === 'mm') { k = 'cm'; x = v / 10; } else if (u === 'm') { k = 'm'; x = v; } else if (/^y|야드/.test(u)) { k = 'm'; x = v * 0.9144; } else { k = 'n'; x = v; }
+    (meas[k] ||= new Set()).add(String(Math.round(x * 100) / 100)); return ' ';
+  });
+  const words = t.split(/[\s,()[\]/+·_\-:]+/).filter(Boolean);
+  return { meas, words, joined: words.join(''), sorted: [...words].sort().join('') };
+}
+const bigrams = (s) => { const m = new Map(); for (let i = 0; i < s.length - 1; i++) { const g = s.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; };
+const dice = (a, b) => { if (a === b) return 1; if (a.length < 2 || b.length < 2) return 0; const A = bigrams(a), B = bigrams(b); let n = 0; for (const [k, v] of A) n += Math.min(v, B.get(k) || 0); return (2 * n) / (a.length - 1 + b.length - 1); };
+export function nameScore(a, b) {
+  let pen = 1;
+  for (const k of ['cm', 'm', 'n']) {
+    const x = a.meas[k], y = b.meas[k];
+    if (x && y) { if ([...x].sort().join() !== [...y].sort().join()) return 0; }
+    else if (x || y) { if (k === 'n' && [...(x || y)].join() === '1') continue; pen *= 0.9; }
+  }
+  if (!a.joined && !b.joined) return pen;
+  let w = a.joined === b.joined || a.sorted === b.sorted ? 1 : Math.max(dice(a.joined, b.joined), dice(a.sorted, b.sorted));
+  const small = a.words.length <= b.words.length ? a : b, big = small === a ? b : a;
+  if (w < 1 && small.words.length >= 2 && small.words.every((t) => big.joined.includes(t))) w = Math.max(w, 0.8);   // 낱말 두 개 이상이 모두 들어 있을 때만
+  if (!['cm', 'm'].some((k) => a.meas[k] && b.meas[k])) pen *= 0.6;   // 폭·길이가 양쪽에 다 있어 같은지 확인된 게 없으면 약한 증거
+  return Math.round(w * pen * 1000) / 1000;
+}
+export const MATCH_SURE = 0.85, MATCH_MAYBE = 0.45;
+// 옵션 이름에 가장 비슷한 후보들 (list: [{ name, margin }])
+export function rankNames(optName, list) {
+  const p = nameParts(optionPartOf(optName));
+  return list.map((x) => ({ x, score: nameScore(p, x.parts || (x.parts = nameParts(x.name))) })).filter((r) => r.score > 0).sort((a, b) => b.score - a.score);
+}
+// 확실한 짝: 점수가 높고 두 번째와 차이가 남 (같은 마진이면 차이가 없어도 됨)
+export const sureOf = (ranked) => { const [a, b] = ranked; return a && a.score >= MATCH_SURE && (!b || b.score < a.score - 0.1 || b.x.margin === a.x.margin) ? a : null; };
 export function applyMarginRules(d, facts = null) {
   const rules = d.marginRules || []; if (!rules.length) return [];
   facts ||= optionFacts(d); const out = [];
   for (const o of d.options || []) {
     if (marginHistory(d, o.option_id).length) continue;   // 이미 마진이 있는 옵션은 건드리지 않음
-    const t = nameTokens(optionPartOf(optionNameFor(d, facts, o))); if (t.length < 2) continue;
-    const r = rules.find((x) => sameNameTokens(x.tokens, t)); if (!r) continue;
-    setMargin(d, o.option_id, r.margin, r.from || '', `소싱계산기: ${r.name}`); out.push({ option_id: o.option_id, campaign: o.campaign, margin: r.margin, name: r.name });
+    const hit = sureOf(rankNames(optionNameFor(d, facts, o), rules)); if (!hit) continue;   // 애매하면 넣지 않고 앱에서 고르게
+    setMargin(d, o.option_id, hit.x.margin, hit.x.from || '', `소싱계산기: ${hit.x.name}`); out.push({ option_id: o.option_id, campaign: o.campaign, margin: hit.x.margin, name: hit.x.name });
   }
+  for (const r of rules) delete r.parts;
+  return out;
+}
+// 기억해 둔 이름과 비슷하지만 확실하지 않은 옵션 (앱에서 골라 달라고 보여 줌)
+export function marginRuleSuggestions(d) {
+  const rules = d.marginRules || []; if (!rules.length) return [];
+  const facts = optionFacts(d); const out = [];
+  for (const o of d.options || []) {
+    if (marginHistory(d, o.option_id).length) continue;
+    const ranked = rankNames(optionNameFor(d, facts, o), rules); if (!ranked.length || ranked[0].score < MATCH_MAYBE) continue;
+    out.push({ option_id: o.option_id, ranked: ranked.slice(0, 8).map((r) => ({ name: r.x.name, margin: r.x.margin, score: r.score })), sure: !!sureOf(ranked) });
+  }
+  for (const r of rules) delete r.parts;
   return out;
 }
 export function marginHistory(d, option_id) {
