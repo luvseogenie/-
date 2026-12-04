@@ -51,7 +51,7 @@ export function parseMarginRecords(records, d, { year, knownIds } = {}) {
     const key = `${id}|${from}`; if (seen.has(key)) items.splice(seen.get(key), 1, null);   // 같은 옵션·같은 날짜가 두 줄이면 아래 줄
     seen.set(key, items.length);
     const prev = (d.margins || []).find((m) => m.option_id === id && m.effective_from === from);
-    items.push({ option_id: id, margin: mv, from, note: kNote ? String(r[kNote] || '') : '', status: !prev ? 'new' : prev.margin === mv ? 'same' : 'change', prev: prev ? prev.margin : null });
+    items.push({ option_id: id, margin: mv, from, fromSet: !!from, note: kNote ? String(r[kNote] || '') : '', status: !prev ? 'new' : prev.margin === mv ? 'same' : 'change', prev: prev ? prev.margin : null, campaign: kCamp ? String(r[kCamp] || '').trim() : '' });
   });
   const uq = new Map(); for (const u of unknown) uq.set(`${u.option_id}|${u.from}`, u);
   return { items: items.filter(Boolean), unknown: [...new Set(unknown.map((u) => u.option_id))], unknownItems: [...uq.values()], bad, cols: { id: kId, margin: kMargin, from: kFrom || null } };
@@ -111,4 +111,20 @@ export function resolveCampaign(text, names) {
   if (names.includes(t)) return t;
   const hits = names.filter((n) => n.startsWith(t + '.') || n.startsWith(t + ' ') || n.startsWith(t + '_') || n.startsWith(t + '번'));
   return hits.length === 1 ? hits[0] : '';
+}
+
+// 엑셀의 캠페인이 지금 운영 중인데 옵션이 운영하지 않는(예전) 캠페인에 붙어 있으면 → 새 캠페인으로 옮김 (시작일 전 판매는 예전 캠페인 그대로)
+// 마진이 이미 있던 옵션은 적용일을 비웠어도 새 캠페인 시작일부터 (지난 장부를 바꾸지 않게)
+export function planCampaignMoves(d, items, { names, status, startOf, today }) {
+  const byId = Object.fromEntries((d.options || []).map((o) => [o.option_id, o]));
+  for (const it of items) {
+    it.camp = resolveCampaign(it.campaign, names); const o = byId[it.option_id];
+    if (it.camp && o && o.campaign !== it.camp && status[it.camp] === 'running' && status[o.campaign] !== 'running') it.move = { from: o.campaign || '', start: startOf(it.camp) || today };
+    const runStart = it.camp && status[it.camp] === 'running' ? (it.move ? it.move.start : startOf(it.camp)) : '';
+    if (runStart && !it.fromSet && marginHistory(d, it.option_id).length) {   // 마진이 있던 옵션: 적용일을 비웠으면 지금 캠페인 시작일부터 (지난 장부는 그대로)
+      it.from = runStart; const prev = (d.margins || []).find((m) => m.option_id === it.option_id && m.effective_from === it.from);
+      it.status = !prev ? 'new' : prev.margin === it.margin ? 'same' : 'change'; it.prev = prev ? prev.margin : null;
+    }
+  }
+  return items;
 }

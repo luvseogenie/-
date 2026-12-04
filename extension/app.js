@@ -1568,26 +1568,34 @@ $('#opt-mx-file').onchange = async (ev) => {
       else if (r?.error) throw new Error(r.error); else if (!r) throw new Error("'옵션ID' 와 '새 마진' 칸이 있는 표나 소싱계산기 시트를 찾지 못했습니다");
     }
     mxParsed = r;
+    { const st = S.campaignStatus(DATA); const names = [...new Set([...Object.keys(st), ...DATA.options.map((x) => x.campaign).filter(Boolean)])];
+      const startOf = (c) => Object.keys(DATA.ads || {}).filter((dt) => DATA.ads[dt]?.[c]).sort()[0] || '';
+      MX.planCampaignMoves(DATA, r.items, { names, status: st, startOf, today: localIso(today) }); }
     const o = Object.fromEntries(DATA.options.map((x) => [x.option_id, x])); const facts = S.optionFacts(DATA);
-    const act = r.items.filter((x) => x.status !== 'same'); const lkNow = S.marginLookup(DATA);
+    const act = r.items.filter((x) => x.status !== 'same' || x.move); const lkNow = S.marginLookup(DATA); const nMove = r.items.filter((x) => x.move).length;
     const nm = (id) => esc([facts[id]?.product || o[id]?.product_name || '', facts[id]?.option_name || ''].filter(Boolean).join(' · ').slice(0, 60));
     $('#opt-mx-box').innerHTML = `<div class="card" style="padding:10px 12px"><b>마진 엑셀 미리보기</b> <span class="sub">${esc(fl.name)} · 새로 ${r.items.filter((x) => x.status === 'new').length} · 바뀜 ${r.items.filter((x) => x.status === 'change').length} · 같음 ${r.items.filter((x) => x.status === 'same').length}${r.unknown.length ? ` · 아직 목록에 없는 옵션ID ${r.unknown.length}개(아래에서 고름)` : ''}${r.bad.length ? ` · 못 읽은 줄 ${r.bad.length}개` : ''}</span>
+      ${nMove ? `<div class="sub" style="margin-top:4px">🔀 운영하지 않는 예전 캠페인에 붙어 있던 옵션 ${nMove}개를 엑셀의 캠페인(운영 중)으로 옮깁니다. 옮긴 날 전의 판매는 예전 캠페인 그대로이고, 마진이 있던 옵션은 새 캠페인 시작일부터 새 마진을 씁니다.</div>` : ''}${r.items.some((x) => x.camp && !x.fromSet && x.from && !x.move) ? `<div class="sub" style="margin-top:4px">이미 마진이 있던 옵션은 적용일을 비워 두었으면 엑셀의 캠페인(운영 중) 시작일부터 새 마진을 씁니다 (그 전 장부는 예전 마진 그대로).</div>` : ''}
       ${r.sourcing ? `<div class="sub" style="margin-top:4px">'${esc(r.sourcing)}' 시트의 이름과 마진(해외사입)으로 옵션명 낱말이 똑같은 옵션에 넣습니다. 마진이 없던 옵션은 처음부터, 이미 있던 옵션은 오늘부터.</div>` : ''}
       ${r.unmatched?.length ? `<label class="chk" style="margin-top:4px"><input type="checkbox" id="opt-mx-remember" checked> 목록에 아직 없는 이름 ${r.unmatched.length}개(${r.unmatched.slice(0, 6).map((x) => esc(x.name)).join(', ')}${r.unmatched.length > 6 ? ' …' : ''})는 기억해 두었다가, 새 캠페인 옵션이 들어오면 마진을 자동으로 넣기</label>` : ''}
       ${r.bad.length ? `<div class="msg err" style="margin-top:4px">${r.bad.slice(0, 8).map(esc).join('<br>')}</div>` : ''}${r.unknownItems?.length ? (() => { const st = S.campaignStatus(DATA); const names = [...new Set([...Object.keys(st), ...DATA.options.map((x) => x.campaign).filter(Boolean)])]; for (const u of r.unknownItems) u.camp = MX.resolveCampaign(u.campaign, names); const byC = {}; for (const u of r.unknownItems) byC[u.camp || '(캠페인 모름)'] = (byC[u.camp || '(캠페인 모름)'] || 0) + 1;
         return `<label class="chk" style="margin-top:4px"><input type="checkbox" id="opt-mx-unknown" checked> 아직 목록에 없는 옵션 ${r.unknownItems.length}개도 마진 저장 — ${Object.entries(byC).map(([c, n]) => `${esc(c)} ${n}개`).join(' · ')}${r.unknownItems.some((u) => u.camp) ? ' (캠페인을 알면 옵션 목록에도 그 캠페인으로 넣음)' : ''}</label><div class="sub" style="font-size:11.5px">옵션ID: ${r.unknownItems.slice(0, 12).map((u) => esc(u.option_id)).join(', ')}${r.unknownItems.length > 12 ? ' …' : ''}</div>`; })() : ''}
-      ${act.length ? `<div class="tablewrap" style="max-height:300px;margin-top:6px"><table><thead><tr><th class="l">캠페인</th><th class="l">옵션ID</th><th class="l">상품 · 옵션</th><th>지금 마진</th><th>새 마진</th><th class="l">적용일</th></tr></thead><tbody>${act.slice(0, 500).map((x) => `<tr><td class="l sub">${esc(o[x.option_id]?.campaign || '')}</td><td class="l num">${esc(x.option_id)}</td><td class="l">${nm(x.option_id)}</td><td class="num sub">${(() => { const v = lkNow(x.option_id, localIso(today)); return v ? fmtInt(v) : '-'; })()}</td><td class="num"><b>${fmtInt(x.margin)}</b></td><td class="l">${x.from || '<span class="sub">처음부터</span>'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="sub" style="margin-top:4px">바꿀 마진이 없습니다 (모두 같음)</div>'}
+      ${act.length ? `<div class="tablewrap" style="max-height:300px;margin-top:6px"><table><thead><tr><th class="l">캠페인</th><th class="l">옵션ID</th><th class="l">상품 · 옵션</th><th>지금 마진</th><th>새 마진</th><th class="l">적용일</th></tr></thead><tbody>${act.slice(0, 500).map((x) => `<tr><td class="l sub">${x.move ? `<s>${esc(x.move.from || '(없음)')}</s> → <b style="color:var(--ink)">${esc(x.camp)}</b> <span style="font-size:11px">(${esc(x.move.start)} 부터)</span>` : esc(o[x.option_id]?.campaign || '')}</td><td class="l num">${esc(x.option_id)}</td><td class="l">${nm(x.option_id)}</td><td class="num sub">${(() => { const v = lkNow(x.option_id, localIso(today)); return v ? fmtInt(v) : '-'; })()}</td><td class="num"><b>${fmtInt(x.margin)}</b></td><td class="l">${x.from || '<span class="sub">처음부터</span>'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="sub" style="margin-top:4px">바꿀 마진이 없습니다 (모두 같음)</div>'}
       <div class="row" style="margin-top:6px;gap:6px"><button class="btn primary sm" id="opt-mx-apply" ${act.length || r.unmatched?.length || r.unknownItems?.length ? '' : 'disabled'}>${act.length + (r.unknownItems?.length || 0)}개 저장${r.unmatched?.length ? ' (+ 이름 기억)' : ''}</button><button class="btn sm" id="opt-mx-cancel">닫기</button></div></div>`;
     $('#opt-mx-cancel').onclick = () => { mxParsed = null; $('#opt-mx-box').innerHTML = ''; };
     $('#opt-mx-apply').onclick = async () => {
       const dd = await reload(); let n = 0;
-      for (const x of mxParsed.items) { if (x.status === 'same') continue; S.setMargin(dd, x.option_id, x.margin, x.from, x.note || '엑셀 마진 올리기'); n++; }
+      let moved = 0;
+      for (const x of mxParsed.items) {
+        if (x.move) { const o = dd.options.find((y) => y.option_id === x.option_id); if (o && o.campaign !== x.camp) { if (x.move.from) S.setLinkHistory(dd, [x.option_id], x.move.from, x.move.start); o.campaign = x.camp; moved++; } }
+        if (x.status === 'same') continue; S.setMargin(dd, x.option_id, x.margin, x.from, x.note || '엑셀 마진 올리기'); n++;
+      }
       if (mxParsed.unknownItems?.length && $('#opt-mx-unknown')?.checked) for (const u of mxParsed.unknownItems) {
         S.setMargin(dd, u.option_id, u.margin, u.from, u.note || '엑셀 마진 올리기'); n++;
         if (u.camp && !dd.options.some((o) => o.option_id === u.option_id)) S.upsertOption(dd, { option_id: u.option_id, product_name: u.name || u.option_id, campaign: u.camp, source: 'manual' });
       }
       const remember = mxParsed.unmatched?.length && $('#opt-mx-remember')?.checked; if (remember) dd.marginRules = MX.mergeMarginRules(dd.marginRules, mxParsed.unmatched, localIso(today));
-      await S.save(dd); await reload(); mxParsed = null; $('#opt-mx-box').innerHTML = ''; renderFoot(); renderOptions(); msg('#opt-msg', `마진 ${n}개를 저장했습니다${remember ? ` · 아직 목록에 없는 이름 ${dd.marginRules.length}개를 기억해 둠 (옵션이 들어오면 자동으로 마진)` : ''}`, 'ok');
+      await S.save(dd); await reload(); mxParsed = null; $('#opt-mx-box').innerHTML = ''; renderFoot(); renderOptions(); msg('#opt-msg', `마진 ${n}개를 저장했습니다${moved ? ` · 옵션 ${moved}개를 운영 중인 캠페인으로 옮김` : ''}${remember ? ` · 아직 목록에 없는 이름 ${dd.marginRules.length}개를 기억해 둠 (옵션이 들어오면 자동으로 마진)` : ''}`, 'ok');
     };
   } catch (e) { $('#opt-mx-box').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 };

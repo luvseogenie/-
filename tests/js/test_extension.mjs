@@ -1903,3 +1903,17 @@ console.log('extension logic: all checks passed');
   assert.deepEqual(r.unknownItems.map((u) => [u.option_id, u.margin, u.campaign, u.name]), [['941', 4969, '72', '구츄리 1.0cm']]); assert.deepEqual(r.unknown, ['941']);
   console.log('margin upload accepts option IDs not listed yet: all checks passed');
 }
+
+// 마진 엑셀의 캠페인이 운영 중이고, 옵션이 운영하지 않는 예전 캠페인(18번)에 붙어 있으면 → 옮김 + 마진은 새 캠페인 시작일부터
+{
+  const MX = await import('../../extension/lib/marginsheet.js'); const S2 = await import('../../extension/lib/store.js');
+  const C18 = '18. 크리스마스 리본_300%', C72 = '72. 크리스마스 리본 구형_300%_261202';
+  const d = { options: [{ option_id: 'a', campaign: C18, product_name: '구츄리 1.0cm' }, { option_id: 'b', campaign: C72, product_name: '체크' }, { option_id: 'c', campaign: C18, product_name: '새것' }], margins: [{ option_id: 'a', effective_from: '', margin: 5204, note: '' }], sales: {} };
+  const r = MX.parseMarginRecords([{ 캠페인: '72', 옵션ID: 'a', '새 마진': 4969, 적용일: '' }, { 캠페인: '72', 옵션ID: 'b', '새 마진': 4934, 적용일: '' }, { 캠페인: '72', 옵션ID: 'c', '새 마진': 3000, 적용일: '' }], d, { year: 2026 });
+  MX.planCampaignMoves(d, r.items, { names: [C18, C72], status: { [C18]: 'ended', [C72]: 'running' }, startOf: (c) => (c === C72 ? '2026-12-02' : ''), today: '2026-12-04' });
+  assert.deepEqual(r.items.map((x) => [x.option_id, !!x.move, x.from, x.status]), [['a', true, '2026-12-02', 'new'], ['b', false, '', 'new'], ['c', true, '', 'new']]);   // 마진 있던 a 는 시작일부터, 마진 없던 c 는 처음부터
+  for (const x of r.items) { if (x.move) { S2.setLinkHistory(d, [x.option_id], x.move.from, x.move.start); d.options.find((o) => o.option_id === x.option_id).campaign = x.camp; } S2.setMargin(d, x.option_id, x.margin, x.from, ''); }
+  const lk = S2.marginLookup(d); assert.deepEqual([lk('a', '2025-12-10'), lk('a', '2026-12-03')], [5204, 4969]);   // 작년 장부는 그대로
+  assert.deepEqual(d.linkHistory.a.map((x) => [x.campaign, x.until]), [[C18, '2026-12-01']]);
+  console.log('margin upload moves options off inactive old campaigns: all checks passed');
+}
