@@ -12,10 +12,12 @@ import * as COMP from './lib/competitor.js';
 import * as IPR from './lib/ipreport.js';
 import * as CP from './lib/cpapi.js';
 
-const DEFAULTS = { salesUrl: 'https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date={date}&end_date={date}', adsUrl: 'https://advertising.coupang.com/marketing/dashboard/sales', autoEnabled: false, autoTime: '13:00', waitSeconds: 12, fillMissingDays: 7, ownWindow: true, reportEnabled: true, adsReportUrl: '', adsAccount: '', sellerName: '', serverSync: false, server: 'http://127.0.0.1:8765', excelAuto: false, realtimeEnabled: false, realtimeFrom: 9, realtimeTo: 23, invUrl: '', invApiFallback: false, apiOnly: true };
+const DEFAULTS = { salesUrl: 'https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date={date}&end_date={date}', adsUrl: 'https://advertising.coupang.com/marketing/dashboard/sales', autoEnabled: false, autoTime: '13:00', waitSeconds: 12, fillMissingDays: 7, ownWindow: true, reportEnabled: true, adsReportUrl: '', adsAccount: '', sellerName: '', serverSync: false, server: 'http://127.0.0.1:8765', excelAuto: false, realtimeEnabled: false, realtimeFrom: 9, realtimeTo: 23, invUrl: '', invApiFallback: false, apiOnly: true, apiOnlyReport: true };
 // API 전용 모드(기본): 쿠팡 화면을 자동으로 열어 읽는 일은 하지 않는다 (공식 Open API · 사장님이 직접 받은 파일만)
 const API_ONLY_MSG = 'API 전용 모드라 쿠팡 화면을 자동으로 열어 읽지 않습니다 (데이터 · 설정 → API 전용 모드)';
 const apiOnlyOn = (s) => s?.apiOnly !== false;
+// API 전용 모드에서도 매일 예약 시각(13시) 광고 보고서만은 받는다 (사장님 선택, 데이터 · 설정에서 끌 수 있음)
+const reportExempt = (s) => apiOnlyOn(s) && s?.apiOnlyReport !== false && s?.reportEnabled !== false;
 let expectUntil = 0, expectDate = null;
 let reportWaiter = null; // 리포트 다운로드 → 저장 결과를 기다리는 resolve
 const waitForReport = (ms) => new Promise((resolve) => { reportWaiter = resolve; setTimeout(() => { if (reportWaiter === resolve) { reportWaiter = null; resolve({ ok: false, error: '다운로드 대기 시간 초과' }); } }, ms); });
@@ -399,7 +401,7 @@ async function collectKind(kind, dateOverride, opts = {}) {
 const click = (tabId, texts, opts = {}) => chrome.tabs.sendMessage(tabId, { type: 'clickText', texts, ...opts }).catch(() => ({ ok: false }));
 const diag = async (tabId) => { const d = await chrome.tabs.sendMessage(tabId, { type: 'buttonsDiag' }).catch(() => null); return d ? `주소 ${d.url.slice(0, 90)} · 버튼: ${d.buttons.join(' | ').slice(0, 600)} · 입력칸: ${d.inputs.join(', ')}` : '화면 정보 없음'; };
 async function collectReport(dateOverride, span = null) {
-  const s = await getSettings();
+  let s = await getSettings(); if (reportExempt(s)) s = { ...s, apiOnly: false };
   const target = dateOverride || yesterdayIso();
   const from = span?.from || target, to = span?.to || target;   // 기간 보고서면 from~to, 아니면 어제 하루
   const url = (s.adsReportUrl || s.adsUrl).replace(/\{date\}/g, target);
@@ -1035,6 +1037,25 @@ async function scheduleRealtime() {
   await chrome.alarms.create('realtime', { when: next.getTime(), periodInMinutes: 60 });
 }
 async function beforeAutoTime(s) { const [hh, mm] = String(s.autoTime || '13:00').split(':').map(Number); const n = new Date(); return n.getHours() * 60 + n.getMinutes() < hh * 60 + mm; }
+// API 전용 모드의 광고 보고서: 어제 하루 (예약 시각 전이면 받지 않음). 실패·0줄이면 10분 뒤 다시 (하루 3번). PC 가 꺼져 있던 지난 날도 보고서로 채움
+async function reportInApiOnly(s, { retry = false } = {}) {
+  if (!reportExempt(s)) return null;
+  if (await beforeAutoTime(s)) { await log(`[자동] 예약 시각(${s.autoTime}) 전이라 어제 광고 보고서는 아직 받지 않습니다`); return { kind: 'report', ok: false, error: `예약 시각(${s.autoTime}) 전` }; }
+  const y = yesterdayIso(); let r;
+  try { r = { kind: 'report', ...(await collectWithRetry('report', undefined, 2)) }; } catch (e) { await log(`[자동] 광고 보고서 실패: ${e.message}`); r = { kind: 'report', ok: false, error: e.message }; }
+  const { autoRetry = { count: 0, date: null } } = await chrome.storage.local.get('autoRetry'); const count = autoRetry.date === y ? autoRetry.count : 0;
+  if ((!r.ok || r.empty) && count < RETRY_MAX) { await chrome.storage.local.set({ autoRetry: { count: count + 1, date: y, kinds: ['report'] } }); await chrome.alarms.create('retry-auto', { delayInMinutes: 10 }); await log(`[자동] 광고 보고서를 10분 뒤 다시 받습니다 (${count + 1}/${RETRY_MAX})`); }
+  else if (r.ok && !r.empty && autoRetry.date === y) await chrome.storage.local.remove('autoRetry');
+  if (r.ok && !retry && s.fillMissingDays > 0) {
+    try {
+      const start = CP.addDaysIso(y, -(s.fillMissingDays - 1)); const d = await S.load();
+      const missing = isoRange(start, y).filter((x) => x < y && (!Object.keys(d.ads[x] || {}).length || spentNoReport(d, x)));
+      if (missing.length) { await log(`[자동] 광고 값이나 광고 보고서가 없는 날 ${missing.join(', ')} → 광고 보고서로 채웁니다`); await collectReportRange(missing[0], missing[missing.length - 1]); }
+    } catch (e) { await log(`[자동] 지난 날 광고 보고서 보충 실패: ${e.message}`); }
+  }
+  notify(r.ok ? (r.empty ? '어제 광고 보고서가 아직 0줄입니다. 10분 뒤 다시 받습니다.' : '어제 광고 보고서를 저장했습니다.') : '광고 보고서를 받지 못했습니다. 10분 뒤 다시 시도합니다.');
+  return r;
+}
 async function runAuto(dateOverride, kinds = null) {
   const s0 = await getSettings();
   if (apiOnlyOn(s0)) {   // 화면 수집 대신: 공식 API(재고·주문) 와 백업만
@@ -1044,9 +1065,10 @@ async function runAuto(dateOverride, kinds = null) {
     try {
       if (await cpReady()) { const r = await inventoryRun(); out.push({ kind: 'inventory', ok: !!r?.ok }); const o = await cpOrdersSync({ days: 30 }).catch((e) => ({ ok: false, error: e.message })); out.push({ kind: 'orders', ...o }); const p = await cpPriceSync().catch((e) => ({ ok: false, error: e.message })); out.push({ kind: 'prices', ...p }); }
       else await log('[API 전용] Open API 키가 없어 자동으로 받을 것이 없습니다 (데이터 · 설정 → 쿠팡 Open API)');
+      const rep = await reportInApiOnly(s0); if (rep) out.push(rep);
       try { const d = await S.load(); const ap = S.applyMarginRules(d); if (ap.length) { await S.save(d); await log(`[마진] 기억해 둔 소싱계산기 이름으로 새 옵션 ${ap.length}개에 마진을 넣었습니다`); } } catch { /* 무시 */ }
       await autoBackup('API 수집 뒤');
-      await chrome.storage.local.set({ lastAuto: { at: Date.now(), date: yesterdayIso(), ok: true, reportOk: null, detail: `API 전용: ${out.map((r) => `${r.kind} ${r.ok ? '성공' : '실패'}`).join(', ') || '받을 것 없음'}` } });
+      await chrome.storage.local.set({ lastAuto: { at: Date.now(), date: yesterdayIso(), ok: !rep || !!rep.ok, reportOk: rep ? !!rep.ok && !rep.empty : null, detail: `API 전용: ${out.map((r) => `${KIND_NAME[r.kind] || r.kind} ${r.ok ? (r.empty ? '0줄(집계 전)' : '성공') : '실패'}`).join(', ') || '받을 것 없음'}` } });
     } finally { autoRunning = false; }
     return out;
   }
@@ -1502,8 +1524,13 @@ async function catchUp() {
 }
 chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.apiOnly) scheduleRealtime(); if (area === 'sync' && (ch.autoEnabled || ch.autoTime)) scheduleAlarm(); if (area === 'sync' && (ch.realtimeEnabled || ch.realtimeFrom || ch.realtimeTo)) scheduleRealtime(); });
 async function retryAuto() {
-  if (apiOnlyOn(await getSettings())) return;
-  const { autoRetry } = await chrome.storage.local.get('autoRetry');
+  const s = await getSettings(); const { autoRetry } = await chrome.storage.local.get('autoRetry');
+  if (apiOnlyOn(s)) {   // API 전용 모드: 광고 보고서만 다시
+    if (!reportExempt(s) || !autoRetry || autoRetry.date !== yesterdayIso() || !(autoRetry.kinds || []).includes('report') || autoRunning) return;
+    await log(`[자동] 광고 보고서 다시 받기 (${autoRetry.count}/${RETRY_MAX})`); autoRunning = true;
+    try { const r = await reportInApiOnly(s, { retry: true }); const { lastAuto } = await chrome.storage.local.get('lastAuto'); if (lastAuto && r) await chrome.storage.local.set({ lastAuto: { ...lastAuto, reportOk: !!r.ok && !r.empty } }); } finally { autoRunning = false; }
+    return;
+  }
   if (!autoRetry || autoRetry.date !== yesterdayIso()) return;
   await log(`[자동] 다시 시도 (${autoRetry.count}/${RETRY_MAX}): ${autoRetry.kinds.map((k) => KIND_NAME[k]).join('·')}`);
   await runAuto(undefined, autoRetry.kinds);
@@ -1561,7 +1588,7 @@ function notify(message) { try { const p = chrome.notifications.create({ type: '
 const SCREEN_JOBS = new Set(['collectRange', 'collectDate', 'collectReport', 'collectReportRange', 'campaignOptions', 'registerExcludes', 'testUrl', 'competitorNow', 'realtimeNow']);
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
-    if (SCREEN_JOBS.has(msg.type) && apiOnlyOn(await getSettings())) { sendResponse(msg.type === 'collectRange' ? { ok: false, error: API_ONLY_MSG } : { ok: false, error: API_ONLY_MSG, results: {} }); return; }
+    if (SCREEN_JOBS.has(msg.type) && apiOnlyOn(await getSettings()) && !(['collectReport', 'collectReportRange'].includes(msg.type) && reportExempt(await getSettings()))) { sendResponse(msg.type === 'collectRange' ? { ok: false, error: API_ONLY_MSG } : { ok: false, error: API_ONLY_MSG, results: {} }); return; }
     if (msg.type === 'downloadBlob') {
       sendResponse({ ok: true });
       const key = `${msg.size || 0}|${String(msg.data || '').slice(0, 64)}`;
