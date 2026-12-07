@@ -1646,7 +1646,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     else if (msg.type === 'cpApiTest') {
       const c = await cpCreds(); if (!c) sendResponse({ ok: false, error: '업체코드(A로 시작) · Access Key · Secret Key 를 모두 넣어 주세요' });
       else if (!(await chrome.permissions.contains({ origins: [CP.CP_ORIGIN] }).catch(() => false))) sendResponse({ ok: false, error: '쿠팡 API 주소 접근이 허용되지 않았습니다' });
-      else { try { const j = await CP.cpGet(c, CP.RG_INVENTORY(c.vendorId), {}); const n = (j.data || []).length; await cpNote(true, 'test'); await log(`[Open API] 연결 확인 성공 — 로켓창고 재고 첫 쪽 ${n}개${j.nextToken ? ' (다음 쪽 있음)' : ''}`); sendResponse({ ok: true, first: n, more: !!j.nextToken }); } catch (e) { await cpNote(false, 'test', e.message); await log(`[Open API] 연결 확인 실패: ${e.message}`); sendResponse({ ok: false, error: e.message }); } }
+      else { try { const j = await CP.cpGet(c, CP.RG_INVENTORY(c.vendorId), {}); const n = (j.data || []).length; await cpNote(true, 'test'); await log(`[Open API] 연결 확인 성공 — 로켓창고 재고 첫 쪽 ${n}개${j.nextToken ? ' (다음 쪽 있음)' : ''}`); sendResponse({ ok: true, first: n, more: !!j.nextToken }); } catch (e) {
+        // 어디까지 막혔는지: 일반 상품 API(판매자 API)도 막히면 키 전체(IP 등록 미반영), 상품 API 만 되면 로켓그로스 API 만 막힌 것
+        let other = '';
+        try { await CP.cpGet(c, CP.SELLER_PRODUCTS, { vendorId: c.vendorId.trim(), maxPerPage: 1 }); other = ' · 진단: 일반 상품 API 는 됩니다 → 키·IP 는 맞고 로켓그로스(RG) API 만 막혀 있습니다'; }
+        catch (e2) { other = ` · 진단: 일반 상품 API 도 막힘 (${String(e2.message).slice(0, 80)}) → 윙에 넣은 IP 가 아직 반영되지 않았거나 다른 키입니다`; }
+        await cpNote(false, 'test', e.message + other); await log(`[Open API] 연결 확인 실패: ${e.message}${other}`); sendResponse({ ok: false, error: e.message + other }); } }
     }
     else if (msg.type === 'ipReadForm') { sendResponse(await ipReadForm()); }
     else if (msg.type === 'ipFile') { sendResponse(await ipFile(msg)); }
