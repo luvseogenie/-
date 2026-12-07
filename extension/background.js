@@ -4,7 +4,7 @@ import { fillWorkbook } from './lib/excelfill.js';
 import { putFile, loadTemplate, saveTemplate } from './lib/excelstore.js';
 import { gzip, gzipJsonStream } from './lib/gz.js';
 import { normalizeSales, normalizeAds, yesterdayIso } from './lib/parse.js';
-import { importAnyFile } from './lib/importer.js';
+import { importAnyFile, dateFromUrl } from './lib/importer.js';
 import { checkRemote, reloadIfFilesChanged, rememberName } from './lib/update.js';
 import * as RT from './lib/realtime.js';
 import * as INV from './lib/inventory.js';
@@ -1568,7 +1568,9 @@ chrome.downloads.onChanged.addListener(async (delta) => {
     const r = await fetch(url, { credentials: 'include' }); if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const buf = await r.arrayBuffer(); let name = item.filename.split(/[\\/]/).pop();
     if (ext === 'unknown') { const b = new Uint8Array(buf.slice(0, 2)); name = `report_${expectDate || ''}.${b[0] === 0x50 && b[1] === 0x4b ? 'xlsx' : 'csv'}`; }
-    const res = await importAnyFile(buf, name, expectDate);
+    // 사장님이 직접 받은 파일(자동 수집이 기다리던 파일이 아님): 날짜는 받은 화면 주소에서만, 모르면 저장하지 않음 ('어제' 로 짐작하면 엉뚱한 날에 들어감)
+    const hint = expected ? expectDate : dateFromUrl(item.referrer || '') || dateFromUrl(url);
+    const res = await importAnyFile(buf, name, hint, { strict: !expected });
     expectDate = null;
     const label = res.kind === 'ads' ? '광고' : '판매';
     await log(`[다운로드] ${name} → ${res.date} ${label} ${res.saved}건 ${res.realtime ? '읽음 (오늘 실시간 ROAS 용 — 장부에는 넣지 않음)' : '저장'}`);

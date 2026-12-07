@@ -416,6 +416,7 @@
           <h2>📂 판매 리포트 파일 올리기</h2>
           <p class="sub" style="margin:0 0 8px">판매분석 → 어제 → 엑셀 다운로드 → <b>상품별 판매 리포트</b> 파일. 여러 개를 한 번에 올려도 됩니다.</p>
           <div class="row"><label class="sub">기본 날짜</label><input type="date" id="import-date"><label class="btn primary">파일 선택 <input type="file" id="import-sales" accept=".xlsx,.xls,.csv" multiple style="display:none"></label><span class="sub">광고 CSV/XLSX:</span><label class="btn">파일 선택 <input type="file" id="import-ads" accept=".xlsx,.csv" style="display:none"></label></div>
+          <div class="row" style="margin-top:4px"><label class="sub">잘못 들어간 날</label><input type="date" id="sales-del-date"><button class="btn sm" id="sales-del">이 날 판매 지우기</button><span class="sub">엉뚱한 날짜로 들어간 판매를 지운 뒤, 맞는 날짜로 다시 올리세요</span></div>
           <div class="msg" id="import-msg"></div>
           <div id="import-list" style="display:none;margin-top:8px"><table class="form-table"><thead><tr><th class="l">파일</th><th class="l">데이터 날짜</th><th class="l">결과</th></tr></thead><tbody id="import-rows"></tbody></table>
             <div class="row" style="margin-top:6px"><button class="btn primary sm" id="import-go">이 날짜로 가져오기</button><button class="btn sm" id="import-clear">취소</button></div></div>

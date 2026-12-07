@@ -2261,6 +2261,12 @@ $('#cp-save').onclick = async () => {
   msg('#cp-msg', '연결 확인 중…'); const r = await chrome.runtime.sendMessage({ type: 'cpApiTest' }).catch((e) => ({ ok: false, error: e.message }));
   msg('#cp-msg', r?.ok ? `연결됨 — 로켓창고 재고 첫 쪽 ${r.first}개${r.more ? ' (더 있음)' : ''}. 이제 재고는 API 로 읽습니다 (재고 화면 → 지금 읽기)` : r?.error || '실패', r?.ok ? 'ok' : 'err'); loadCpApi();
 };
+$('#sales-del').onclick = async () => {
+  const day = $('#sales-del-date').value; if (!day) { msg('#import-msg', '지울 날짜를 고르세요', 'err'); return; }
+  const dd = await reload(); const n = Object.keys(dd.sales[day] || {}).length; if (!n) { msg('#import-msg', `${day} 에는 판매가 없습니다`, 'err'); return; }
+  if (!confirm(`${day} 판매 ${n}줄을 지울까요? (광고·마진은 그대로)`)) return;
+  delete dd.sales[day]; await S.save(dd); await reload(); renderFoot(); msg('#import-msg', `${day} 판매 ${n}줄을 지웠습니다. 맞는 날짜로 파일을 다시 올리세요`, 'ok');
+};
 $('#set-apiOnlyReport').onchange = async () => { const on = $('#set-apiOnlyReport').checked; await chrome.storage.sync.set({ apiOnlyReport: on }); toast(on ? `API 전용 모드에서도 매일 예약 시각에 광고 보고서는 받습니다` : '광고 보고서 자동 받기를 껐습니다'); renderAutoBanner(); };
 $('#set-invApiFallback').onchange = async () => { await chrome.storage.sync.set({ invApiFallback: $('#set-invApiFallback').checked }); msg('#cp-msg', '저장했습니다', 'ok'); };
 $('#set-apiOnly').onchange = async () => { const on = $('#set-apiOnly').checked; if (!on && !confirm('API 전용 모드를 끄면 쿠팡 화면 자동 수집(매일 수집·실시간 등)이 다시 켜집니다. 쿠팡 정책상 제재될 수 있습니다. 끌까요?')) { $('#set-apiOnly').checked = true; return; } await chrome.storage.sync.set({ apiOnly: on }); toast(on ? 'API 전용 모드: 쿠팡 화면 자동 수집을 멈췄습니다' : 'API 전용 모드를 껐습니다'); renderAutoBanner(); };

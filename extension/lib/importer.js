@@ -16,10 +16,17 @@ export function dateFromReportName(filename) {
   return null;
 }
 
-export async function importSalesFile(buf, filename, date) {
+export const NO_DATE_MSG = '파일 이름에도 받은 화면 주소에도 날짜가 없어 어느 날 판매인지 알 수 없어 저장하지 않았습니다 — 데이터 → 📂 판매 리포트 파일 올리기에서 날짜를 확인하고 올려 주세요';
+// 다운로드 주소(받은 화면)의 날짜: start_date 와 end_date 가 같은 하루일 때만
+export function dateFromUrl(u) {
+  try { const q = new URL(u).searchParams; const a = q.get('start_date') || q.get('startDate') || q.get('fromDate'), b = q.get('end_date') || q.get('endDate') || q.get('toDate') || a; const iso = (x) => { const m = String(x || '').match(/^(20\d{2})-?(\d{2})-?(\d{2})/); return m ? `${m[1]}-${m[2]}-${m[3]}` : null; }; return iso(a) && iso(a) === iso(b) ? iso(a) : null; } catch { return null; }
+}
+// strict: 사람이 직접 받은 파일처럼 날짜를 모르면 '어제' 로 짐작하지 않고 저장하지 않는다
+export async function importSalesFile(buf, filename, date, { strict = false } = {}) {
   const records = await fileToRecords(buf, filename, ['옵션', '매출']);
   if (!records.length) throw new Error('파일에서 옵션ID·매출 열이 있는 표를 찾지 못했습니다. "상품별 판매 리포트" 파일이 맞는지 확인하세요.');
-  date = dateFromReportName(filename) || date || parseDate(filename) || yesterdayIso();
+  date = dateFromReportName(filename) || date || parseDate(filename) || (strict ? null : yesterdayIso());
+  if (!date) throw new Error(NO_DATE_MSG);
   const rows = normalizeSales(records, date);
   await logHeaders('sales', filename);
   if (!rows.length) throw new Error(`표는 찾았지만 인식된 행이 없습니다 (헤더: ${Object.keys(records[0]).join(', ')})`);
@@ -31,10 +38,11 @@ export async function importSalesFile(buf, filename, date) {
   return { date, saved: n, records, unmapped: S.unmappedOptionIds(d).length };
 }
 
-export async function importAdsFile(buf, filename, date) {
+export async function importAdsFile(buf, filename, date, { strict = false } = {}) {
   const records = await fileToRecords(buf, filename, ['캠페인']);
   if (!records.length) throw new Error('파일에서 캠페인 열이 있는 표를 찾지 못했습니다.');
-  date = dateFromReportName(filename) || date || parseDate(filename) || yesterdayIso();
+  date = dateFromReportName(filename) || date || parseDate(filename) || (strict ? null : yesterdayIso());
+  if (!date) throw new Error(NO_DATE_MSG.replace('판매', '광고'));
   const rows = normalizeAds(records, date);
   if (!rows.length) throw new Error('표는 찾았지만 인식된 캠페인 행이 없습니다.');
   const d = await S.load(); const n = S.upsertAds(d, rows); await S.save(d);
@@ -72,7 +80,7 @@ export async function importInventoryFile(buf, filename, records = null) {
   const d = await S.load(); S.setInventory(d, date, rows, { merge: true }); await S.save(d);
   return { kind: 'inventory', date, saved: rows.length, records };
 }
-export async function importAnyFile(buf, filename, date) {
+export async function importAnyFile(buf, filename, date, opts = {}) {
   const inv = await fileToRecords(buf, filename, ['재고']).catch(() => []);
   if (inv.length && isInventoryTable(Object.keys(inv[0]))) return importInventoryFile(buf, filename, inv);
   const ads = await fileToRecords(buf, filename, ['캠페인']).catch(() => []);
@@ -80,8 +88,8 @@ export async function importAnyFile(buf, filename, date) {
   if (!ads.length) { const hdr = await fileHeaders(buf, filename, ['캠페인']); if (hdr && isAdReport(hdr)) return importAdReportFile(buf, filename, date); }   // 데이터 0줄인 광고 보고서
   const sales = await fileToRecords(buf, filename, ['옵션', '매출']).catch(() => []);
   const isAds = ads.length && (!sales.length || Object.keys(ads[0]).some((h) => /광고비|노출|클릭/.test(h)));
-  if (isAds) { const r = await importAdsFile(buf, filename, date); return { ...r, kind: 'ads' }; }
-  const r = await importSalesFile(buf, filename, date); return { ...r, kind: 'sales' };
+  if (isAds) { const r = await importAdsFile(buf, filename, date, opts); return { ...r, kind: 'ads' }; }
+  const r = await importSalesFile(buf, filename, date, opts); return { ...r, kind: 'sales' };
 }
 
 // 화면에서 드래그 복사한 텍스트(탭/여러 칸 공백 구분) → records

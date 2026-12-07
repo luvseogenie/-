@@ -1980,3 +1980,14 @@ console.log('extension logic: all checks passed');
   assert.equal(CP.marginAfterPrice(3000, 12900, 11900), Math.round(3000 - 1000 * (1 - 0.108 * 1.1)));   // 1000원 내리면 마진 881원 줄어듦
   console.log('product API sale-price changes are detected with a suggested margin: all checks passed');
 }
+
+// 직접 받은 판매 파일: 날짜는 받은 화면 주소에서만 (하루일 때), 모르면 '어제' 로 짐작하지 않음
+{
+  const IM = await import('../../extension/lib/importer.js');
+  assert.equal(IM.dateFromUrl('https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date=2026-12-04&end_date=2026-12-04'), '2026-12-04');
+  assert.equal(IM.dateFromUrl('https://wing.coupang.com/x?start_date=20261204&end_date=20261204'), '2026-12-04');
+  assert.equal(IM.dateFromUrl('https://wing.coupang.com/x?start_date=2026-12-01&end_date=2026-12-04'), null);   // 여러 날 합계는 하루로 못 넣음
+  assert.equal(IM.dateFromUrl('https://wing.coupang.com/tenants/business-insight/sales-analysis'), null);
+  assert.equal(IM.dateFromUrl(''), null);
+  console.log('manually downloaded sales files are dated from the page URL, never guessed as yesterday: all checks passed');
+}
