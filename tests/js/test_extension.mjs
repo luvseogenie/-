@@ -1991,3 +1991,21 @@ console.log('extension logic: all checks passed');
   assert.equal(IM.dateFromUrl(''), null);
   console.log('manually downloaded sales files are dated from the page URL, never guessed as yesterday: all checks passed');
 }
+
+// 목표효율: 직접 적은 값이 보고서로 채운 날의 물려받은 값(예전에 읽은 499%)을 이긴다 + 추천
+{
+  const S3 = await import('../../extension/lib/store.js');
+  const C = '72. 리본'; const d = { ads: { '2026-12-01': { [C]: { campaign: C, target_roas: 4.99, spend: 10000, ad_revenue: 50000, source: 'screen' } }, '2026-12-05': { [C]: { campaign: C, target_roas: 4.99, spend: 10000, ad_revenue: 40000, source: 'report' } }, '2026-12-06': { [C]: { campaign: C, target_roas: 4.99, spend: 10000, ad_revenue: 40000, source: 'report' } } } };
+  S3.setTargetRoas(d, C, 4.49, '2026-12-05'); const n = S3.applyTargetLog(d, C);
+  assert.equal(n, 2); assert.deepEqual([d.ads['2026-12-01'][C].target_roas, d.ads['2026-12-05'][C].target_roas, d.ads['2026-12-06'][C].target_roas], [4.99, 4.49, 4.49]);
+  assert.equal(S3.targetAt(d, C, '2026-12-04'), null); assert.equal(S3.targetAt(d, C, '2026-12-07'), 4.49);
+  const band = { min: 1.0, good: 1.5 };   // 제로 300% → 허용 300~450%, 가운데 375%
+  const up = S3.recommendTarget({ roas: 2.5, spend: 50000, clicks: 200, orders: 10 }, 3, band, 4.0);   // 손해: 목표 400% 에 실제 250% → 600% 이지만 한 번에 30%(520%)까지
+  assert.deepEqual([up.dir, up.value], ['up', 5.2]);
+  const down = S3.recommendTarget({ roas: 6.0, spend: 50000, clicks: 200, orders: 10 }, 3, band, 5.0);   // 여유: 5.0 × 3.75/6 = 3.125 → 15%까지만(4.25) → 4.3
+  assert.deepEqual([down.dir, down.value], ['down', 4.3]);
+  assert.equal(S3.recommendTarget({ roas: 4.0, spend: 50000, clicks: 200, orders: 10 }, 3, band, 4.49).dir, 'keep');
+  assert.equal(S3.recommendTarget({ roas: 1.0, spend: 3000, clicks: 10, orders: 1 }, 3, band, 4.0).dir, 'keep');   // 데이터 적음
+  assert.deepEqual(S3.recommendTarget({ roas: 2.0, spend: 50000, clicks: 200, orders: 10 }, 3, band, null).value, 3.8);   // 목표 모름 → 가운데
+  console.log('target ROAS log overrides stale inherited values and recommendations are bounded: all checks passed');
+}

@@ -791,6 +791,7 @@ export function fillAdsFromReport(d, dates = null) {
       const cur = day[x.campaign]; if (cur && !zeroAds(cur) && cur.source !== 'report') continue;
       if (cur) { x.target_roas = cur.target_roas || 0; x.budget = cur.budget || 0; x.action = cur.action || ''; }
       if (!x.target_roas && !x.budget) { const c = carryAdSettings(d, date, x.campaign); if (c) Object.assign(x, c); }
+      { const t = targetAt(d, x.campaign, date); if (t) x.target_roas = t; }   // 직접 적은 목표효율이 있으면 그 값
       day[x.campaign] = x; n++;
     }
   }
@@ -995,6 +996,38 @@ export function seasonWindow(kind, todayIso) {
   const progress = inSeason ? days(start, todayIso) / Math.max(1, days(start, end)) : null;
   return { start, end, inSeason, progress, left: inSeason ? days(todayIso, end) : null };
 }
+// 광고센터 목표효율(목표 ROAS)을 사장님이 직접 적은 기록: d.targetLog[campaign] = [{ from, value(비율) }]
+// (광고 관리 화면을 더 읽지 않으니, 광고센터에서 바꾼 값을 여기 적어 두면 그 날부터 그 값으로 본다)
+export function targetHistory(d, c) { return [...(d.targetLog?.[c] || [])].sort((a, b) => a.from.localeCompare(b.from)); }
+export function targetAt(d, c, date) { let v = null; for (const h of targetHistory(d, c)) { if (h.from <= date) v = h.value; else break; } return v; }
+export function setTargetRoas(d, c, ratio, from) {
+  const list = ((d.targetLog ||= {})[c] ||= []); const cur = list.find((h) => h.from === from);
+  if (!(ratio > 0)) { d.targetLog[c] = list.filter((h) => h.from !== from); return; }
+  if (cur) cur.value = ratio; else list.push({ from, value: ratio });
+}
+// 목표효율 추천: 실제 ROAS 가 허용 범위(제로 × 하한 ~ 제로 × 여유) 가운데로 오도록.
+// 쿠팡은 목표보다 실제가 낮게(또는 높게) 나오는 경향이 캠페인마다 달라서, 지금 목표 대비 실제 비율(달성률)을 유지한다고 보고 계산한다.
+// 한 번에 크게 바꾸면 노출이 갑자기 끊기거나 늘어나므로 올릴 땐 최대 30%, 내릴 땐 최대 15% 까지만.
+// 직접 적은 목표효율을 보고서로 채운 날(물려받은 값)에 반영 — 광고 관리 화면에서 읽은 날 값은 그대로
+export function applyTargetLog(d, c = null) {
+  let n = 0;
+  for (const [date, day] of Object.entries(d.ads || {})) for (const [camp, a] of Object.entries(day)) {
+    if ((c && camp !== c) || a.source !== 'report') continue; const t = targetAt(d, camp, date); if (t && a.target_roas !== t) { a.target_roas = t; n++; }
+  }
+  return n;
+}
+export function recommendTarget({ roas, spend, clicks = 0, orders = 0 }, zero, band, target) {
+  if (!zero || !(spend > 0)) return null;
+  const lo = zero * band.min, hi = zero * band.good, aim = (lo + hi) / 2; const pc = (v) => Math.round(v * 100);
+  const r10 = (v) => Math.round(v * 10) / 10;   // 10% 단위
+  if (orders < 3 && clicks < 30) return { value: target, dir: 'keep', why: `데이터가 적어(클릭 ${clicks} · 전환 ${orders}건) 판단 보류 — 며칠 더 쌓인 뒤 보세요` };
+  if (roas >= lo && roas < hi) return { value: target, dir: 'keep', why: `실제 ROAS ${pc(roas)}% 가 적정 범위(${pc(lo)}~${pc(hi)}%) 안 — 유지` };
+  if (!target) return { value: r10(Math.max(aim, lo)), dir: roas < lo ? 'up' : 'down', why: `지금 목표를 몰라 적정 범위 가운데(${pc(aim)}%)로 — 광고센터의 지금 목표를 적어 두면 더 정확해집니다` };
+  let v = target * aim / Math.max(roas, 0.01); const up = roas < lo;
+  if (up) v = Math.min(v, target * 1.3); else v = Math.max(v, target * 0.85, lo);
+  v = r10(v); if (up && v <= target) v = r10(target + 0.1); if (!up && v >= target) return { value: target, dir: 'keep', why: `여유는 있지만 더 내리면 허용 하한(${pc(lo)}%) 아래 — 유지` };
+  return { value: v, dir: up ? 'up' : 'down', why: `목표 ${pc(target)}% 에 실제 ${pc(roas)}% (달성률 ${pc(roas / target)}%) → 실제 ${pc(aim)}% 를 노리면 목표 ${pc(target * aim / Math.max(roas, 0.01))}%${up ? ' (한 번에 30%까지만 올림)' : ' (한 번에 15%까지만 내림)'}` };
+}
 export function roasBand(modeInfo, todayIso) {
   const mode = modeInfo?.mode || 'normal';
   if (mode === 'off') return { min: 1.2, good: 1.8, label: '비시즌', hint: '비시즌: 이익 나는 광고만 남기고 예산은 보수적으로' };
@@ -1021,7 +1054,7 @@ export function roasCheck(d, days = 3) {
   if (!adDates.length) return { dates: [], prevDates: [], rows: [] };
   const last = adDates[adDates.length - 1];
   const wa = new Date(last + 'T00:00:00'); wa.setDate(wa.getDate() - 29); const since = `${wa.getFullYear()}-${String(wa.getMonth() + 1).padStart(2, '0')}-${String(wa.getDate()).padStart(2, '0')}`;
-  const sum = (dates) => { const agg = {}; for (const date of dates) for (const [c, a] of Object.entries(d.ads[date])) { if (!isRunning(st, c)) continue; const x = (agg[c] ||= { spend: 0, revenue: 0, orders: 0, clicks: 0, impressions: 0, target: null, targetFirst: null, budget: 0, days: 0 }); x.spend += a.spend || 0; x.revenue += a.ad_revenue || 0; x.orders += a.ad_orders || 0; x.clicks += a.clicks || 0; x.impressions += a.impressions || 0; if (a.target_roas) { x.target = a.target_roas; if (x.targetFirst == null) x.targetFirst = a.target_roas; } if (a.budget) x.budget = a.budget; x.days++; } return agg; };
+  const sum = (dates) => { const agg = {}; for (const date of dates) for (const [c, a] of Object.entries(d.ads[date])) { if (!isRunning(st, c)) continue; const x = (agg[c] ||= { spend: 0, revenue: 0, orders: 0, clicks: 0, impressions: 0, target: null, targetFirst: null, budget: 0, days: 0 }); x.spend += a.spend || 0; x.revenue += a.ad_revenue || 0; x.orders += a.ad_orders || 0; x.clicks += a.clicks || 0; x.impressions += a.impressions || 0; const tg = targetAt(d, c, date) || a.target_roas; if (tg) { x.target = tg; if (x.targetFirst == null) x.targetFirst = tg; } if (a.budget) x.budget = a.budget; x.days++; } return agg; };
   const cur = sum(adDates), prev = sum(prevDates);
   const pct = (a, b) => (b ? (a - b) / b : null);
   const rows = Object.keys(cur).map((c) => {
@@ -1068,7 +1101,13 @@ export function roasCheck(d, days = 3) {
       if (calc?.zero && Math.abs(calc.zero - zero) / zero > 0.25) tips.push(`옵션 마진으로 계산한 제로는 ${Math.round(calc.zero * 100)}% (쓰는 값 ${Math.round(zero * 100)}%) — 차이가 크면 마진·판매가를 확인하세요`);
       if (band.hint) tips.push(band.hint);
     }
-    return { ...x, roas, daily, zero, zeroSource: manual ? 'manual' : 'default', zeroFrom: curEntry?.from || '', zeroUpcoming: upcoming, zeroHistory: hist, calc, profit, prevProfit, trend, targetChanged, mode: modeInfo?.mode || 'normal', modeEnd: modeInfo?.end || '', band, status, note: tips.join(' · ') };
+    const tNow = targetAt(d, c, todayIso); const tLog = targetHistory(d, c); const target = tNow || x.target || null;
+    const tFrom = tNow ? [...tLog].reverse().find((h) => h.from <= todayIso)?.from : '';
+    // 데이터 기간이 끝난 뒤에 목표를 바꿨으면, 지금 숫자는 예전 목표의 결과 → 새 목표로 며칠 쌓일 때까지 추천하지 않음 (추천이 꼬리를 물고 커지지 않게)
+    const rec = tNow && x.target && Math.abs(tNow - x.target) > 0.005 && tFrom > last
+      ? { value: tNow, dir: 'keep', why: `${tFrom.slice(5)} 에 목표를 ${Math.round(tNow * 100)}% 로 바꿨습니다 — 바뀐 목표로 2~3일 쌓인 보고서를 넣은 뒤 다시 보세요` }
+      : recommendTarget({ roas, spend: x.spend, clicks: x.clicks, orders: x.orders }, zero, band, x.target || tNow || null);
+    return { ...x, roas, daily, target, targetSource: tNow ? 'manual' : x.target ? 'read' : '', targetFrom: tFrom, rec, zero, zeroSource: manual ? 'manual' : 'default', zeroFrom: curEntry?.from || '', zeroUpcoming: upcoming, zeroHistory: hist, calc, profit, prevProfit, trend, targetChanged, mode: modeInfo?.mode || 'normal', modeEnd: modeInfo?.end || '', band, status, note: tips.join(' · ') };
   });
   const order = { red: 0, unknown: 1, green: 2, blue: 3, idle: 4 };
   rows.sort((a, b) => order[a.status] - order[b.status] || b.spend - a.spend);
