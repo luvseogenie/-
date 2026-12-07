@@ -17,6 +17,21 @@ const DEFAULTS = { salesUrl: 'https://wing.coupang.com/tenants/business-insight/
 const API_ONLY_MSG = 'API 전용 모드라 쿠팡 화면을 자동으로 열어 읽지 않습니다 (데이터 · 설정 → API 전용 모드)';
 const apiOnlyOn = (s) => s?.apiOnly !== false;
 // API 전용 모드에서도 매일 예약 시각(13시) 광고 보고서만은 받는다 (사장님 선택, 데이터 · 설정에서 끌 수 있음)
+// 쿠팡 페이지에 자동으로 들어가는 스크립트(화면 읽기 · 화면이 받은 데이터 모으기): API 전용 모드에서는 아예 넣지 않는다
+const CC_SCRIPTS = [
+  { id: 'cc-content', matches: ['https://*.coupang.com/*'], js: ['content.js'], runAt: 'document_idle', allFrames: true },
+  { id: 'cc-sniff', matches: ['https://advertising.coupang.com/*'], js: ['sniff.js'], runAt: 'document_start', world: 'MAIN', allFrames: false },
+  { id: 'cc-sniff-inv', matches: ['https://wing.coupang.com/tenants/rfm*'], js: ['sniff_inv.js'], runAt: 'document_start', world: 'MAIN', allFrames: false },
+];
+async function syncContentScripts() {
+  try {
+    const on = (await chrome.storage.sync.get({ apiOnly: true })).apiOnly !== false;
+    const have = (await chrome.scripting.getRegisteredContentScripts()).map((x) => x.id); const ours = have.filter((id) => CC_SCRIPTS.some((c) => c.id === id));
+    if (on) { if (ours.length) await chrome.scripting.unregisterContentScripts({ ids: ours }); }
+    else { const add = CC_SCRIPTS.filter((c) => !have.includes(c.id)); if (add.length) await chrome.scripting.registerContentScripts(add.map((c) => ({ ...c, persistAcrossSessions: true }))); }
+  } catch (e) { console.warn('content scripts', e); }
+}
+syncContentScripts();
 const reportExempt = (s) => apiOnlyOn(s) && s?.apiOnlyReport === true && s?.reportEnabled !== false;
 let expectUntil = 0, expectDate = null;
 let reportWaiter = null; // 리포트 다운로드 → 저장 결과를 기다리는 resolve
@@ -1522,7 +1537,7 @@ async function catchUp() {
   await log(`[자동] 놓친 ${y} 수집을 지금 따라잡습니다`);
   await runAuto();
 }
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.apiOnly) scheduleRealtime(); if (area === 'sync' && (ch.autoEnabled || ch.autoTime)) scheduleAlarm(); if (area === 'sync' && (ch.realtimeEnabled || ch.realtimeFrom || ch.realtimeTo)) scheduleRealtime(); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.apiOnly) { scheduleRealtime(); syncContentScripts(); } if (area === 'sync' && (ch.autoEnabled || ch.autoTime)) scheduleAlarm(); if (area === 'sync' && (ch.realtimeEnabled || ch.realtimeFrom || ch.realtimeTo)) scheduleRealtime(); });
 async function retryAuto() {
   const s = await getSettings(); const { autoRetry } = await chrome.storage.local.get('autoRetry');
   if (apiOnlyOn(s)) {   // API 전용 모드: 광고 보고서만 다시
@@ -1558,6 +1573,11 @@ chrome.downloads.onChanged.addListener(async (delta) => {
   if (!ext && expected && fromCoupang && !/\.[a-z0-9]{2,5}$/i.test(item.filename || '')) ext = 'unknown';
   if (!ext || !(expected || (fromCoupang && looksLikeReport(item)))) return;
   handled.add(delta.id);
+  if (!expected && apiOnlyOn(await getSettings())) {   // 사장님이 직접 받은 파일: 쿠팡에 다시 접속해 읽지 않는다 → 데이터 화면에서 올리도록 안내만
+    await log(`[다운로드] 쿠팡 파일을 받으셨습니다 (${(item.filename || '').split(/[\\/]/).pop()}). API 전용 모드라 자동으로 읽지 않습니다 → 데이터 → 판매 리포트 / 광고 보고서 파일 올리기로 넣어 주세요`);
+    notify('받은 쿠팡 파일은 광고계산기 데이터 화면의 "파일 올리기"로 넣어 주세요 (API 전용 모드라 자동으로 읽지 않습니다).');
+    return;
+  }
   const url = item.finalUrl || item.url;
   if (!/^https?:/.test(url)) {
     // 훅이 blob 내용을 이미 받아 처리 중이거나 방금 저장했으면 여기서는 아무것도 하지 않는다

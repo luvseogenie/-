@@ -127,7 +127,7 @@ function autoDiagnosis(a) {
   return { past, why };
 }
 async function renderAutoBanner() {
-  if ((await chrome.storage.sync.get({ apiOnly: true })).apiOnly !== false) { const box = $('#auto-banner'); if (box) box.innerHTML = '<div class="notice" style="background:#eef6ff;border-color:#c7dbf7;color:#1c4f8f">🛡 <b>API 전용 모드</b> — 쿠팡 화면을 자동으로 열어 읽는 수집(판매·광고·실시간·재고 화면·경쟁사·지재권 자동 제출)은 멈춰 두었습니다. 재고·주문은 쿠팡 Open API 로 받고, 광고는 광고센터에서 직접 받은 보고서 파일을 읽습니다.</div>'; if ((await chrome.storage.sync.get({ apiOnlyReport: false })).apiOnlyReport === true && box) box.firstChild.insertAdjacentHTML('beforeend', ' <b>예외: 매일 예약 시각(13시)에 어제 광고 보고서는 자동으로 받습니다.</b>'); return; }
+  if ((await chrome.storage.sync.get({ apiOnly: true })).apiOnly !== false) { const box = $('#auto-banner'); if (box) box.innerHTML = '<div class="notice" style="background:#eef6ff;border-color:#c7dbf7;color:#1c4f8f">🛡 <b>API 전용 모드</b> — 쿠팡 화면을 자동으로 열어 읽는 수집(판매·광고·실시간·재고 화면·경쟁사·지재권 자동 제출)은 멈춰 두었습니다. 재고·주문은 쿠팡 Open API 로 받고, 광고는 광고센터에서 직접 받은 보고서를 \"파일 올리기\"로 넣습니다 (받은 파일을 자동으로 읽지 않음).</div>'; if ((await chrome.storage.sync.get({ apiOnlyReport: false })).apiOnlyReport === true && box) box.firstChild.insertAdjacentHTML('beforeend', ' <b>예외: 매일 예약 시각(13시)에 어제 광고 보고서는 자동으로 받습니다.</b>'); return; }
   const box = $('#auto-banner'); if (!box) return;
   let a = null; try { a = await chrome.runtime.sendMessage({ type: 'autoStatus' }); } catch { a = null; }
   if (!a) { box.innerHTML = '<div class="notice" style="background:#fde2e2;border-color:#f3b4b4;color:#7a1f1f">⛔ 확장의 백그라운드가 응답하지 않습니다. <code>chrome://extensions</code> 에서 쿠팡 광고계산기 카드에 <b>오류</b> 버튼이 있으면 눌러 내용을 보내 주시고, 카드의 ↻ 를 눌러 다시 켜 주세요. 이 상태에서는 자동 수집이 돌지 않습니다.</div>'; return; }

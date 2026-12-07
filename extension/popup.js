@@ -126,6 +126,11 @@ $('#diag').onclick = async () => {
 };
 $('#send-sales').onclick = () => saveKind('sales');
 $('#send-ads').onclick = () => saveKind('ads');
+chrome.storage.sync.get({ apiOnly: true }).then(({ apiOnly }) => {
+  if (apiOnly === false) return;
+  for (const id of ['#send-sales', '#send-ads']) { const b = $(id); b.disabled = true; b.style.opacity = '0.45'; b.title = 'API 전용 모드라 쿠팡 화면을 읽지 않습니다'; }
+  const n = document.createElement('div'); n.className = 'hint'; n.style.cssText = 'background:#eef6ff;border:1px solid #c7dbf7;border-radius:8px;padding:6px 8px;color:#1c4f8f'; n.textContent = '🛡 API 전용 모드: 쿠팡 화면을 읽지 않습니다. 쿠팡에서 직접 받은 파일은 아래 "리포트 파일 올리기"로 넣어 주세요.'; $('#send-sales').before(n);
+}).catch(() => {});
 // 광고계산기 화면은 데이터가 커서 탭 하나가 수백 MB 를 쓴다 → 이미 열린 탭이 있으면 그 탭으로 가고, 남는 탭은 닫는다 (여러 개 쌓이면 크롬이 확장을 멈춘다)
 async function openApp(hash = '') {
   const base = chrome.runtime.getURL('app.html'); const url = base + hash;
