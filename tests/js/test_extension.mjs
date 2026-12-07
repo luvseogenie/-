@@ -2019,3 +2019,15 @@ console.log('extension logic: all checks passed');
   assert.deepEqual(r.bad, ['없는캠페인 300%']);
   console.log('bulk target ROAS lines are matched to campaigns: all checks passed');
 }
+
+// 같은 번호 캠페인이 여럿이면 운영 중인 것 / 최근 날짜
+{
+  const MX = await import('../../extension/lib/marginsheet.js');
+  const names = ['66. 양털 작업복 바지_251020', '66. 양털 작업복 바지_261022', '0. 소량 재고 및 광고 안 도는 것들', '6. 가방'];
+  assert.equal(MX.campaignByNumber('66', names), '66. 양털 작업복 바지_261022');
+  assert.equal(MX.campaignByNumber('66', names, { '66. 양털 작업복 바지_251020': 'running', '66. 양털 작업복 바지_261022': 'ended' }), '66. 양털 작업복 바지_251020');
+  assert.equal(MX.campaignByNumber('6', names), '6. 가방');
+  const r = MX.parseTargetLines('66 520%\n0 1000%', names);
+  assert.deepEqual(r.items.map((x) => [x.campaign, x.value]), [['66. 양털 작업복 바지_261022', 5.2], ['0. 소량 재고 및 광고 안 도는 것들', 10]]);
+  console.log('campaign numbers shared by old and new campaigns pick the running/latest one: all checks passed');
+}

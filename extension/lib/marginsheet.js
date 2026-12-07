@@ -132,12 +132,19 @@ export function planCampaignMoves(d, items, { names, status, startOf, today }) {
 
 // 목표효율 한꺼번에 적기: 줄마다 '캠페인 목표%' (예: "72 449%", "72. 리본 원단 449", 광고센터 표를 복사해 붙여도 됨)
 // 캠페인은 이름 그대로 / 앞 번호(72) / 줄 안에 들어 있는 가장 긴 캠페인 이름으로 찾는다. 목표는 '%' 붙은 숫자, 없으면 줄의 마지막 50~5000 숫자
-export function parseTargetLines(text, names) {
+// 번호만으로 캠페인 찾기: 같은 번호가 여럿(이름 바꾼 예전 캠페인 등)이면 운영 중인 것 → 이름 끝 날짜(YYMMDD)가 가장 최근인 것
+export function campaignByNumber(num, names, status = {}) {
+  let hits = names.filter((n) => new RegExp(`^${num}(?:[.\\s_]|번)`).test(n)); if (hits.length <= 1) return hits[0] || '';
+  const run = hits.filter((n) => status[n] === 'running'); if (run.length === 1) return run[0]; if (run.length) hits = run;
+  const dateOf = (n) => (String(n).match(/(\d{6})\s*$/) || [])[1] || '';
+  const sorted = [...hits].sort((x, y) => dateOf(y).localeCompare(dateOf(x))); return dateOf(sorted[0]) && dateOf(sorted[0]) !== dateOf(sorted[1]) ? sorted[0] : '';
+}
+export function parseTargetLines(text, names, status = {}) {
   const items = [], bad = []; const byLen = [...names].sort((a, b) => b.length - a.length);
   for (const raw of String(text || '').split(/\r?\n/)) {
     const line = raw.replace(/\t/g, ' ').replace(/(\d),(?=\d{3}\b)/g, '$1').trim(); if (!line) continue;
     let camp = byLen.find((n) => line.includes(n)) || ''; let rest = camp ? line.replace(camp, ' ') : line;
-    if (!camp) { const lead = line.match(/^(\d{1,3})(?=[.\s_번])/); if (lead) { camp = resolveCampaign(lead[1], names); if (camp) rest = line.slice(lead[0].length); } }
+    if (!camp) { const lead = line.match(/^(\d{1,3})(?=[.\s_번])/); if (lead) { camp = campaignByNumber(lead[1], names, status); if (camp) rest = line.slice(lead[0].length); } }
     if (!camp) { const head = line.replace(/(\d{2,4}(?:\.\d+)?)\s*%.*$/, '').trim(); camp = resolveCampaign(head, names); if (camp) rest = line.slice(head.length); }
     const pcts = [...rest.matchAll(/(\d{2,4}(?:\.\d+)?)\s*%/g)].map((m) => Number(m[1]));
     const nums = [...rest.matchAll(/(?<![\d.])(\d{2,4}(?:\.\d+)?)(?![\d.])/g)].map((m) => Number(m[1])).filter((v) => v >= 50 && v <= 5000);

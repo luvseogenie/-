@@ -349,11 +349,11 @@ let roasDays = 3; try { roasDays = Number(localStorage.getItem('cc-roas-days') |
 let roasOnlyUnset = false;
 $('#tgt-bulk-save').onclick = async () => {
   const dd = await reload(); const names = [...new Set([...Object.keys(S.campaignStatus(dd)), ...dd.options.map((o) => o.campaign), ...Object.values(dd.ads || {}).flatMap((x) => Object.keys(x))].filter(Boolean))];
-  const r = MX.parseTargetLines($('#tgt-bulk-text').value, names); const from = $('#tgt-bulk-from').value || localIso(today);
+  const r = MX.parseTargetLines($('#tgt-bulk-text').value, names, S.campaignStatus(dd)); const from = $('#tgt-bulk-from').value || localIso(today);
   if (!r.items.length) { msg('#tgt-bulk-msg', `캠페인·목표를 찾지 못했습니다${r.bad.length ? `: ${r.bad.slice(0, 3).join(' / ')}` : ''}`, 'err'); return; }
   let fixed = 0; for (const x of r.items) S.setTargetRoas(dd, x.campaign, x.value, from); for (const x of r.items) fixed += S.applyTargetLog(dd, x.campaign);
   await S.save(dd); await reload(); renderRoasCheck();
-  msg('#tgt-bulk-msg', `${from} 부터 ${r.items.map((x) => `${x.campaign} ${Math.round(x.value * 100)}%`).join(', ')} 저장${fixed ? ` · 보고서로 채운 ${fixed}일 고침` : ''}${r.bad.length ? ` · 못 읽은 줄 ${r.bad.length}개: ${r.bad.slice(0, 3).join(' / ')}` : ''}`, r.bad.length ? 'err' : 'ok');
+  msg('#tgt-bulk-msg', `${from} 부터 ${r.items.map((x) => `${x.campaign} ${Math.round(x.value * 100)}%`).join(', ')} 저장${fixed ? ` · 보고서로 채운 ${fixed}일 고침` : ''}${r.bad.length ? ` · 못 읽은 줄 ${r.bad.length}개: ${r.bad.slice(0, 3).join(' / ')} (장부에 없는 캠페인이거나 같은 번호가 여럿 — 광고 효율 점검 표의 캠페인 이름을 그대로 적으면 됩니다)` : ''}`, r.bad.length ? 'err' : 'ok');
 };
 function renderRoasCheck() {
   if ($('#tgt-bulk-from') && !$('#tgt-bulk-from').value) $('#tgt-bulk-from').value = localIso(today);
