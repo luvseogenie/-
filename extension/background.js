@@ -12,12 +12,12 @@ import * as COMP from './lib/competitor.js';
 import * as IPR from './lib/ipreport.js';
 import * as CP from './lib/cpapi.js';
 
-const DEFAULTS = { salesUrl: 'https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date={date}&end_date={date}', adsUrl: 'https://advertising.coupang.com/marketing/dashboard/sales', autoEnabled: false, autoTime: '13:00', waitSeconds: 12, fillMissingDays: 7, ownWindow: true, reportEnabled: true, adsReportUrl: '', adsAccount: '', sellerName: '', serverSync: false, server: 'http://127.0.0.1:8765', excelAuto: false, realtimeEnabled: false, realtimeFrom: 9, realtimeTo: 23, invUrl: '', invApiFallback: false, apiOnly: true, apiOnlyReport: true };
+const DEFAULTS = { salesUrl: 'https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date={date}&end_date={date}', adsUrl: 'https://advertising.coupang.com/marketing/dashboard/sales', autoEnabled: false, autoTime: '13:00', waitSeconds: 12, fillMissingDays: 7, ownWindow: true, reportEnabled: true, adsReportUrl: '', adsAccount: '', sellerName: '', serverSync: false, server: 'http://127.0.0.1:8765', excelAuto: false, realtimeEnabled: false, realtimeFrom: 9, realtimeTo: 23, invUrl: '', invApiFallback: false, apiOnly: true, apiOnlyReport: false };
 // API 전용 모드(기본): 쿠팡 화면을 자동으로 열어 읽는 일은 하지 않는다 (공식 Open API · 사장님이 직접 받은 파일만)
 const API_ONLY_MSG = 'API 전용 모드라 쿠팡 화면을 자동으로 열어 읽지 않습니다 (데이터 · 설정 → API 전용 모드)';
 const apiOnlyOn = (s) => s?.apiOnly !== false;
 // API 전용 모드에서도 매일 예약 시각(13시) 광고 보고서만은 받는다 (사장님 선택, 데이터 · 설정에서 끌 수 있음)
-const reportExempt = (s) => apiOnlyOn(s) && s?.apiOnlyReport !== false && s?.reportEnabled !== false;
+const reportExempt = (s) => apiOnlyOn(s) && s?.apiOnlyReport === true && s?.reportEnabled !== false;
 let expectUntil = 0, expectDate = null;
 let reportWaiter = null; // 리포트 다운로드 → 저장 결과를 기다리는 resolve
 const waitForReport = (ms) => new Promise((resolve) => { reportWaiter = resolve; setTimeout(() => { if (reportWaiter === resolve) { reportWaiter = null; resolve({ ok: false, error: '다운로드 대기 시간 초과' }); } }, ms); });
