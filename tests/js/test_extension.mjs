@@ -2009,3 +2009,13 @@ console.log('extension logic: all checks passed');
   assert.deepEqual(S3.recommendTarget({ roas: 2.0, spend: 50000, clicks: 200, orders: 10 }, 3, band, null).value, 3.8);   // 목표 모름 → 가운데
   console.log('target ROAS log overrides stale inherited values and recommendations are bounded: all checks passed');
 }
+
+// 목표효율 한꺼번에 적기: 번호·이름·복사한 표 줄
+{
+  const MX = await import('../../extension/lib/marginsheet.js');
+  const names = ['72. 리본 원단', '71. 리본', '18. 리본 예전', '5. 가방'];
+  const r = MX.parseTargetLines('72 449%\n71. 리본 500%\n5. 가방\t운영중\t30,000\t350\n없는캠페인 300%\n\n72. 리본 원단 460%', names);
+  assert.deepEqual(r.items.map((x) => [x.campaign, x.value]), [['72. 리본 원단', 4.6], ['71. 리본', 5], ['5. 가방', 3.5]]);
+  assert.deepEqual(r.bad, ['없는캠페인 300%']);
+  console.log('bulk target ROAS lines are matched to campaigns: all checks passed');
+}

@@ -129,3 +129,21 @@ export function planCampaignMoves(d, items, { names, status, startOf, today }) {
   }
   return items;
 }
+
+// 목표효율 한꺼번에 적기: 줄마다 '캠페인 목표%' (예: "72 449%", "72. 리본 원단 449", 광고센터 표를 복사해 붙여도 됨)
+// 캠페인은 이름 그대로 / 앞 번호(72) / 줄 안에 들어 있는 가장 긴 캠페인 이름으로 찾는다. 목표는 '%' 붙은 숫자, 없으면 줄의 마지막 50~5000 숫자
+export function parseTargetLines(text, names) {
+  const items = [], bad = []; const byLen = [...names].sort((a, b) => b.length - a.length);
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.replace(/\t/g, ' ').replace(/(\d),(?=\d{3}\b)/g, '$1').trim(); if (!line) continue;
+    let camp = byLen.find((n) => line.includes(n)) || ''; let rest = camp ? line.replace(camp, ' ') : line;
+    if (!camp) { const lead = line.match(/^(\d{1,3})(?=[.\s_번])/); if (lead) { camp = resolveCampaign(lead[1], names); if (camp) rest = line.slice(lead[0].length); } }
+    if (!camp) { const head = line.replace(/(\d{2,4}(?:\.\d+)?)\s*%.*$/, '').trim(); camp = resolveCampaign(head, names); if (camp) rest = line.slice(head.length); }
+    const pcts = [...rest.matchAll(/(\d{2,4}(?:\.\d+)?)\s*%/g)].map((m) => Number(m[1]));
+    const nums = [...rest.matchAll(/(?<![\d.])(\d{2,4}(?:\.\d+)?)(?![\d.])/g)].map((m) => Number(m[1])).filter((v) => v >= 50 && v <= 5000);
+    const value = pcts.length ? pcts[pcts.length - 1] : nums.length ? nums[nums.length - 1] : null;
+    if (camp && value > 0) items.push({ campaign: camp, value: value / 100, line }); else bad.push(line);
+  }
+  const seen = new Map(); for (const x of items) seen.set(x.campaign, x);   // 같은 캠페인이 여러 줄이면 마지막 줄
+  return { items: [...seen.values()], bad };
+}
