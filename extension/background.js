@@ -1218,6 +1218,8 @@ async function runAutoInner(dateOverride, kinds) {
   if (!dateOverride) await refreshCampaignOptions();
   if (!dateOverride) { try { const d = await S.load(); const ap = S.applyMarginRules(d); if (ap.length) { await S.save(d); await log(`[마진] 기억해 둔 소싱계산기 이름으로 새 옵션 ${ap.length}개에 마진을 넣었습니다: ${ap.slice(0, 6).map((x) => `${x.name} ${x.margin}원`).join(', ')}${ap.length > 6 ? ' …' : ''}`); } } catch (e) { await log(`[마진] 이름 규칙 적용 실패: ${e.message}`); } }
   if (!dateOverride) await inventoryRun();   // 로켓그로스 재고 (주소를 넣어 둔 경우)
+  // Open API 키가 있으면 화면 수집을 켜 둔 때에도: 주문(화면으로 못 받은 날만 채움, 반품·취소 빼기) · 판매가 바뀜 확인
+  if (!dateOverride && await cpReady()) { await cpOrdersSync({ days: 30 }).catch(() => {}); await cpPriceSync().catch(() => {}); }
   if (!dateOverride) await autoBackup('자동 수집 뒤');
   return results;
 }
