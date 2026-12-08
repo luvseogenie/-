@@ -1186,23 +1186,18 @@ async function runAutoInner(dateOverride, kinds) {
   await fixUrls();
   const results = [];
   for (const kind of kinds) {
-    try { results.push({ kind, ...(await collectWithRetry(kind, dateOverride, kind === 'report' ? 2 : 3)) }); }
+    try { results.push({ kind, ...(await collectWithRetry(kind, dateOverride, 1)) }); }
     catch (e) { await log(`[자동] ${KIND_NAME[kind]} 실패: ${e.message}`); results.push({ kind, ok: false, error: e.message }); }
   }
   const okAll = results.filter((r) => r.kind !== 'report').every((r) => r.ok);
   await chrome.storage.local.set({ lastAuto: { at: Date.now(), date: dateOverride || yesterdayIso(), ok: okAll, reportOk: results.find((r) => r.kind === 'report')?.ok ?? null, detail: results.map((r) => (r.ok ? (r.empty ? `${r.date} 보고서 0줄(집계 전)` : `${r.date} ${r.saved}건`) : r.error)).join(' / ') } });
-  // 실패한 종류만 10분 뒤 자동으로 다시 (하루 최대 3번). 사람이 다시 누를 필요가 없게.
+  // 쿠팡 화면은 하루 한 번만 연다: 실패해도 다시 시도하지 않고 로그만 (빠진 날은 다음 날 수집의 '빠진 날 보충'이나 파일로)
   if (!dateOverride) {
-    const failed = results.filter((r) => !r.ok || r.empty).map((r) => r.kind);   // 빈 보고서(집계 전)도 잠시 뒤 다시 받는다
-    const { autoRetry = { count: 0, date: null } } = await chrome.storage.local.get('autoRetry');
-    const count = autoRetry.date === yesterdayIso() ? autoRetry.count : 0;
-    if (failed.length && count < RETRY_MAX) {
-      await chrome.storage.local.set({ autoRetry: { count: count + 1, date: yesterdayIso(), kinds: failed } });
-      await chrome.alarms.create('retry-auto', { delayInMinutes: 10 });
-      await log(`[자동] ${failed.map((k) => KIND_NAME[k]).join('·')} 를 10분 뒤 다시 시도합니다 (${count + 1}/${RETRY_MAX})`);
-    } else if (!failed.length && autoRetry.date === yesterdayIso()) { await chrome.storage.local.remove('autoRetry'); }
+    const failed = results.filter((r) => !r.ok || r.empty).map((r) => r.kind);
+    if (failed.length) await log(`[자동] ${failed.map((k) => KIND_NAME[k]).join('·')} 실패 — 쿠팡 화면은 하루 한 번만 열기로 해서 다시 시도하지 않습니다. 빠진 날은 내일 수집 때 채우거나 파일로 올려 주세요`);
+    await chrome.storage.local.remove('autoRetry');
   }
-  notify(okAll ? '어제 판매·광고 데이터를 저장했습니다.' : '일부 수집이 실패했습니다. 10분 뒤 자동으로 다시 시도합니다.');
+  notify(okAll ? '어제 판매·광고 데이터를 저장했습니다.' : '일부 수집이 실패했습니다 (하루 한 번만 수집 — 다시 시도하지 않음). 로그를 확인해 주세요.');
   // 최근 N일 중 빠진 날도 채운다 (설정)
   const s = await getSettings();
   if (!dateOverride && s.fillMissingDays > 0) {
@@ -1469,14 +1464,13 @@ async function hourlyCheck() {
   const y = yesterdayIso();
   const [hh, mm] = s.autoTime.split(':').map(Number); const now = new Date();
   const past = now.getHours() * 60 + now.getMinutes() >= hh * 60 + mm;
-  if (past && !(lastAuto && lastAuto.date >= y && lastAuto.ok) && !autoRunning) {
-    if (lastAuto && lastAuto.date >= y && !lastAuto.ok) { const { autoRetry } = await chrome.storage.local.get('autoRetry'); if (autoRetry && autoRetry.count >= RETRY_MAX) return; }   // 오늘 3번 다 실패했으면 더 안 함
+  // 오늘 아직 한 번도 안 돌았을 때만 (PC 가 13시에 꺼져 있던 날). 돌았다가 실패한 날은 다시 하지 않는다 — 하루 한 번
+  if (past && !(lastAuto && lastAuto.date >= y) && !autoRunning) {
     await log(`[자동] 매시간 점검: ${s.autoTime} 예약 실행이 안 되어 있어 지금 실행합니다`);
     await runAuto();
     return;
   }
-  // 예약 시각 한 시간 전에 한 번만 로그인이 살아 있는지 확인 (풀려 있으면 미리 알림) — 쿠팡 화면을 여는 횟수를 줄이려고 하루 1번
-  if (now.getHours() === (hh + 23) % 24) await checkLogin(s);
+  // 로그인 미리 확인은 하지 않는다 (쿠팡 화면은 하루 한 번, 예약 시각 수집 때만 연다)
 }
 let lastLoginWarnAt = 0;
 async function checkLogin(s) {
