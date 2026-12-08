@@ -1198,19 +1198,16 @@ async function runAutoInner(dateOverride, kinds) {
     await chrome.storage.local.remove('autoRetry');
   }
   notify(okAll ? '어제 판매·광고 데이터를 저장했습니다.' : '일부 수집이 실패했습니다 (하루 한 번만 수집 — 다시 시도하지 않음). 로그를 확인해 주세요.');
-  // 최근 N일 중 빠진 날도 채운다 (설정)
+  // 쿠팡 화면은 어제 하루만 읽는다 (최소화). 최근 N일 중 빠진 날은 자동으로 채우지 않고 알려만 준다 → 사장님이 데이터 화면에서 직접 가져오기
+  // 캠페인 옵션 목록 읽기도 매일 하지 않음 (캠페인 · 옵션 화면에서 직접)
   const s = await getSettings();
   if (!dateOverride && s.fillMissingDays > 0) {
-    const y = yesterdayIso(); const from = new Date(y + 'T00:00:00'); from.setDate(from.getDate() - (s.fillMissingDays - 1));
-    const start = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, '0')}-${String(from.getDate()).padStart(2, '0')}`;
-    await collectRange(start, y, ['sales', 'ads'], true);
-    // 광고 관리 화면은 어제만 읽을 수 있으니, 그 전 날 중 광고 값이 없는 날은 광고 보고서를 받아 채운다 (PC 가 꺼져 있던 날 등)
     try {
-      const d = await S.load(); const missing = isoRange(start, y).filter((x) => x < y && (!Object.keys(d.ads[x] || {}).length || spentNoReport(d, x)));
-      if (missing.length && kinds.includes('report')) { await log(`[자동] 광고 값이나 광고 보고서가 없는 날 ${missing.join(', ')} → 광고 보고서로 채웁니다`); await collectReportRange(missing[0], missing[missing.length - 1]); }
-    } catch (e) { await log(`[자동] 지난 날 광고 보고서 보충 실패: ${e.message}`); }
+      const y = yesterdayIso(); const start = CP.addDaysIso(y, -(Math.max(s.fillMissingDays, 7) - 1)); const d = await S.load();
+      const miss = isoRange(start, y).filter((x) => x < y && (!Object.keys(d.sales[x] || {}).length || !Object.keys(d.ads[x] || {}).length || spentNoReport(d, x)));
+      if (miss.length) { await log(`[자동] 빠진 날 ${miss.map((x) => x.slice(5)).join(', ')} — 자동으로 채우지 않습니다. 데이터 → 📅 날짜를 정해 가져오기에서 직접 가져오세요`); notify(`빠진 날 ${miss.map((x) => x.slice(5)).join(', ')} 이 있습니다. 데이터 → 날짜를 정해 가져오기에서 직접 가져오세요.`); }
+    } catch (e) { await log(`[자동] 빠진 날 확인 실패: ${e.message}`); }
   }
-  if (!dateOverride) await refreshCampaignOptions();
   if (!dateOverride) { try { const d = await S.load(); const ap = S.applyMarginRules(d); if (ap.length) { await S.save(d); await log(`[마진] 기억해 둔 소싱계산기 이름으로 새 옵션 ${ap.length}개에 마진을 넣었습니다: ${ap.slice(0, 6).map((x) => `${x.name} ${x.margin}원`).join(', ')}${ap.length > 6 ? ' …' : ''}`); } } catch (e) { await log(`[마진] 이름 규칙 적용 실패: ${e.message}`); } }
   if (!dateOverride) await inventoryRun();   // 로켓그로스 재고 (주소를 넣어 둔 경우)
   // Open API 키가 있으면 화면 수집을 켜 둔 때에도: 주문(화면으로 못 받은 날만 채움, 반품·취소 빼기) · 판매가 바뀜 확인
