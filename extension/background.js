@@ -12,7 +12,7 @@ import * as COMP from './lib/competitor.js';
 import * as IPR from './lib/ipreport.js';
 import * as CP from './lib/cpapi.js';
 
-const DEFAULTS = { salesUrl: 'https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date={date}&end_date={date}', adsUrl: 'https://advertising.coupang.com/marketing/dashboard/sales', autoEnabled: false, autoTime: '13:00', waitSeconds: 12, fillMissingDays: 7, ownWindow: true, reportEnabled: true, adsReportUrl: '', adsAccount: '', sellerName: '', serverSync: false, server: 'http://127.0.0.1:8765', excelAuto: false, realtimeEnabled: false, realtimeFrom: 9, realtimeTo: 23, invUrl: '', invApiFallback: false, apiOnly: true, apiOnlyReport: false };
+const DEFAULTS = { salesUrl: 'https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date={date}&end_date={date}', adsUrl: 'https://advertising.coupang.com/marketing/dashboard/sales', autoEnabled: false, autoTime: '13:00', waitSeconds: 12, fillMissingDays: 7, ownWindow: true, reportEnabled: true, adsReportUrl: '', adsAccount: '', sellerName: '', serverSync: false, server: 'http://127.0.0.1:8765', excelAuto: false, realtimeEnabled: false, realtimeFrom: 9, realtimeTo: 23, invUrl: '', invApiFallback: false, apiOnly: true, apiOnlyReport: false, rtExtraHours: '' };
 // API 전용 모드(기본): 쿠팡 화면을 자동으로 열어 읽는 일은 하지 않는다 (공식 Open API · 사장님이 직접 받은 파일만)
 const API_ONLY_MSG = 'API 전용 모드라 쿠팡 화면을 자동으로 열어 읽지 않습니다 (데이터 · 설정 → API 전용 모드)';
 const apiOnlyOn = (s) => s?.apiOnly !== false;
@@ -1460,7 +1460,13 @@ async function hourlyCheck() {
   try { const s0 = await getSettings(); if (s0.realtimeEnabled && (!await chrome.alarms.get('realtime').catch(() => null) || !await chrome.alarms.get('rt-watch').catch(() => null))) { await scheduleRealtime(); await log('[실시간] 매 정시 알람이 없어져 있어 다시 만들었습니다'); } } catch { /* 무시 */ }
   await purgeEarlyYesterday();
   await excelAutoCheck();
-  const s = await getSettings(); if (!s.autoEnabled) return;
+  const s = await getSettings();
+  // 실시간 광고 추가 시각 (예: '21' 또는 '20,23'): 매시간 실시간을 꺼 두었어도 그 시각에 한 번만 오늘 광고를 받는다
+  try {
+    const hrs = String(s.rtExtraHours || '').split(/[,\s]+/).map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= 23); const h = new Date().getHours();
+    if (hrs.includes(h) && !apiOnlyOn(s) && !s.realtimeEnabled && !autoRunning) { const st = (await chrome.storage.local.get(RT.KEY_RT))[RT.KEY_RT] || {}; if (!(st[RT.todayIso()] || []).some((x) => x.hour === h)) { await log(`[실시간] 추가 시각 ${h}시 — 오늘 실시간 광고를 한 번 받습니다`); await realtimeRun(true); } }
+  } catch (e) { await log(`[실시간] 추가 시각 실패: ${e.message}`); }
+  if (!s.autoEnabled) return;
   const { lastAuto } = await chrome.storage.local.get('lastAuto');
   const y = yesterdayIso();
   const [hh, mm] = s.autoTime.split(':').map(Number); const now = new Date();
