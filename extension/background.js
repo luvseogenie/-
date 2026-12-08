@@ -1072,6 +1072,7 @@ async function reportInApiOnly(s, { retry = false } = {}) {
   return r;
 }
 async function runAuto(dateOverride, kinds = null) {
+  const isDaily = !dateOverride && !kinds;   // 예약 시각의 매일 수집 (다시 시도·날짜 지정이 아님)
   const s0 = await getSettings();
   if (apiOnlyOn(s0)) {   // 화면 수집 대신: 공식 API(재고·주문) 와 백업만
     if (dateOverride) return [{ ok: false, error: API_ONLY_MSG }];
@@ -1096,7 +1097,10 @@ async function runAuto(dateOverride, kinds = null) {
   try { return await runAutoInner(dateOverride, kinds); } finally {
     autoRunning = false;
     try { const s1 = await getSettings(); const hh = new Date().getHours(); const st = (await chrome.storage.local.get(RT.KEY_RT))[RT.KEY_RT] || {};
-      if (s1.realtimeEnabled && hh >= Number(s1.realtimeFrom) && hh <= Number(s1.realtimeTo) && !(st[RT.todayIso()] || []).some((x) => x.hour === hh)) chrome.alarms.create('realtime-retry', { delayInMinutes: 1 }); } catch { /* 무시 */ }
+      if (s1.realtimeEnabled && hh >= Number(s1.realtimeFrom) && hh <= Number(s1.realtimeTo) && !(st[RT.todayIso()] || []).some((x) => x.hour === hh)) chrome.alarms.create('realtime-retry', { delayInMinutes: 1 });
+      // 매시간 실시간을 꺼 두었어도, 매일 수집 때 한 번은 오늘 실시간 광고(지금까지)를 받는다 — 같은 시각에 한 번에 (쿠팡 화면은 하루 이때만)
+      else if (isDaily && !apiOnlyOn(s1) && !(st[RT.todayIso()] || []).some((x) => x.hour === hh)) { await log('[실시간] 매일 수집에 이어 오늘 실시간 광고를 한 번 받습니다'); await realtimeRun(true); }
+    } catch { /* 무시 */ }
   }
 }
 // 서비스 워커에서 큰 파일 내려받기: 내용을 IndexedDB 에 두고 숨은 문서(offscreen)가 blob: 주소를 만들어 주면 chrome.downloads 로 받는다 (data: 주소는 2MB 제한이라 못 쓴다)
