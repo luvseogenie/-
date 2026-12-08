@@ -1475,8 +1475,8 @@ async function hourlyCheck() {
     await runAuto();
     return;
   }
-  // 4시간마다 로그인이 살아 있는지 확인 (풀려 있으면 미리 알려서 13시 전에 로그인할 수 있게)
-  if (now.getHours() % 4 === 0) await checkLogin(s);
+  // 예약 시각 한 시간 전에 한 번만 로그인이 살아 있는지 확인 (풀려 있으면 미리 알림) — 쿠팡 화면을 여는 횟수를 줄이려고 하루 1번
+  if (now.getHours() === (hh + 23) % 24) await checkLogin(s);
 }
 let lastLoginWarnAt = 0;
 async function checkLogin(s) {
