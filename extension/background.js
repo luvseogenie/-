@@ -1043,7 +1043,24 @@ async function realtimeRun(manual = false, retry = false) {
     return { ok: true, snap };
   } finally { rtRunning = false; }
 }
+const rtExtraHours = (s) => [...new Set(String(s?.rtExtraHours || '').split(/[,\s]+/).map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= 23))];
+async function scheduleRtExtra() {
+  try {
+    for (const a of await chrome.alarms.getAll()) if (a.name.startsWith('rt-extra-')) await chrome.alarms.clear(a.name);
+    const s = await getSettings(); if (apiOnlyOn(s) || s.realtimeEnabled) return;
+    for (const h of rtExtraHours(s)) { const t = new Date(); t.setHours(h, 2, 0, 0); if (t <= new Date()) t.setDate(t.getDate() + 1); await chrome.alarms.create(`rt-extra-${h}`, { when: t.getTime(), periodInMinutes: 1440 }); }
+  } catch (e) { console.warn('rt-extra', e); }
+}
+// 추가 시각 실시간: 그 시각에 한 번 (이미 받았으면 안 함). 다른 수집과 겹치면 5분 뒤 한 번만 더
+async function rtExtraRun(h, again = false) {
+  const s = await getSettings(); if (apiOnlyOn(s) || s.realtimeEnabled || !rtExtraHours(s).includes(h) || new Date().getHours() !== h) return;
+  const st = (await chrome.storage.local.get(RT.KEY_RT))[RT.KEY_RT] || {}; if ((st[RT.todayIso()] || []).some((x) => x.hour === h)) return;
+  { const { ccrealtimeNotes = {} } = await chrome.storage.local.get('ccrealtimeNotes'); const n = ccrealtimeNotes[RT.todayIso()]?.[h]; if (n && !n.ok && !/겹/.test(n.why || '')) return; }   // 이 시각에 이미 시도했다가 실패했으면 다시 하지 않음
+  if (rtRunning || autoRunning || job.running) { if (!again) { await rtNote(h, false, '다른 수집과 겹쳐 5분 뒤 다시'); await chrome.alarms.create(`rt-extra-again-${h}`, { delayInMinutes: 5 }); } else await rtNote(h, false, '다른 수집과 겹침'); return; }
+  await log(`[실시간] 추가 시각 ${h}시 — 오늘 실시간 광고를 한 번 받습니다`); await realtimeRun(true);
+}
 async function scheduleRealtime() {
+  await scheduleRtExtra();
   if (apiOnlyOn(await getSettings())) { for (const n of ['realtime', 'rt-watch', 'realtime-retry']) await chrome.alarms.clear(n).catch(() => {}); return; }
   const s = await getSettings(); await chrome.alarms.clear('realtime'); await chrome.alarms.clear('rt-watch');
   if (!s.realtimeEnabled) return;
@@ -1464,7 +1481,8 @@ async function hourlyCheck() {
   // 실시간 광고 추가 시각 (예: '21' 또는 '20,23'): 매시간 실시간을 꺼 두었어도 그 시각에 한 번만 오늘 광고를 받는다
   try {
     const hrs = String(s.rtExtraHours || '').split(/[,\s]+/).map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= 23); const h = new Date().getHours();
-    if (hrs.includes(h) && !apiOnlyOn(s) && !s.realtimeEnabled && !autoRunning) { const st = (await chrome.storage.local.get(RT.KEY_RT))[RT.KEY_RT] || {}; if (!(st[RT.todayIso()] || []).some((x) => x.hour === h)) { await log(`[실시간] 추가 시각 ${h}시 — 오늘 실시간 광고를 한 번 받습니다`); await realtimeRun(true); } }
+    if (hrs.includes(h) && new Date().getMinutes() >= 10) await rtExtraRun(h, true);   // 그 시각 알람을 놓쳤을 때(PC 잠자기 등)만 대신
+    if (hrs.length && !(await chrome.alarms.getAll()).some((a) => a.name.startsWith('rt-extra-'))) await scheduleRtExtra();
   } catch (e) { await log(`[실시간] 추가 시각 실패: ${e.message}`); }
   if (!s.autoEnabled) return;
   const { lastAuto } = await chrome.storage.local.get('lastAuto');
@@ -1540,7 +1558,7 @@ async function catchUp() {
   await log(`[자동] 놓친 ${y} 수집을 지금 따라잡습니다`);
   await runAuto();
 }
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.apiOnly) { scheduleRealtime(); syncContentScripts(); } if (area === 'sync' && (ch.autoEnabled || ch.autoTime)) scheduleAlarm(); if (area === 'sync' && (ch.realtimeEnabled || ch.realtimeFrom || ch.realtimeTo)) scheduleRealtime(); });
+chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.apiOnly) { scheduleRealtime(); syncContentScripts(); } if (area === 'sync' && (ch.autoEnabled || ch.autoTime)) scheduleAlarm(); if (area === 'sync' && (ch.realtimeEnabled || ch.realtimeFrom || ch.realtimeTo || ch.rtExtraHours)) scheduleRealtime(); });
 async function retryAuto() {
   const s = await getSettings(); const { autoRetry } = await chrome.storage.local.get('autoRetry');
   if (apiOnlyOn(s)) {   // API 전용 모드: 광고 보고서만 다시
@@ -1562,7 +1580,7 @@ async function tick(kind) {
   } catch { /* 무시 */ }
 }
 chrome.alarms.onAlarm.addListener((a) => { tick(a.name); resumePausedExts(); });
-chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'daily') { log('[자동] 예약 시각이 되어 수집을 시작합니다').then(() => runAuto()); } else if (a.name === 'hourly') hourlyCheck().finally(() => inventoryCatchUp()); else if (a.name === 'retry-auto') retryAuto(); else if (a.name === 'catchup') catchUp(); else if (a.name === 'update-remote') checkRemote(true); else if (a.name === 'update-disk') reloadIfFilesChanged(); else if (a.name === 'realtime') realtimeRun(false); else if (a.name === 'realtime-retry') realtimeRun(false, true); else if (a.name === 'rt-watch') rtWatch(); });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name.startsWith('rt-extra-')) { rtExtraRun(Number(a.name.split('-').pop()), a.name.startsWith('rt-extra-again-')); return; } if (a.name === 'daily') { log('[자동] 예약 시각이 되어 수집을 시작합니다').then(() => runAuto()); } else if (a.name === 'hourly') hourlyCheck().finally(() => inventoryCatchUp()); else if (a.name === 'retry-auto') retryAuto(); else if (a.name === 'catchup') catchUp(); else if (a.name === 'update-remote') checkRemote(true); else if (a.name === 'update-disk') reloadIfFilesChanged(); else if (a.name === 'realtime') realtimeRun(false); else if (a.name === 'realtime-retry') realtimeRun(false, true); else if (a.name === 'rt-watch') rtWatch(); });
 // ---- 판매 리포트 다운로드 감지: 팝업 ① 이 다운로드를 누른 뒤(또는 사용자가 직접 받은 뒤) 파일을 다시 받아 저장한다.
 const handled = new Set();
 const looksLikeReport = (item) => /(판매|sales|report|리포트)/i.test(item.filename || '') || /(report|sales|excel|download)/i.test(item.finalUrl || item.url || '');

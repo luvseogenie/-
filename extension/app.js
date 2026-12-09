@@ -169,7 +169,8 @@ function renderFoot() {
 // ---- 실시간(오늘) ROAS 카드 ----
 async function renderRealtime() {
   const box = $('#rt-card'); if (!box) return;
-  const store = (await chrome.storage.local.get('ccrealtime')).ccrealtime || {}; const { realtimeEnabled = false, realtimeFrom = 9, realtimeTo = 23 } = await chrome.storage.sync.get(['realtimeEnabled', 'realtimeFrom', 'realtimeTo']);
+  const store = (await chrome.storage.local.get('ccrealtime')).ccrealtime || {}; const { realtimeEnabled = false, realtimeFrom = 9, realtimeTo = 23, rtExtraHours = '', autoTime = '13:00', apiOnly = true } = await chrome.storage.sync.get(['realtimeEnabled', 'realtimeFrom', 'realtimeTo', 'rtExtraHours', 'autoTime', 'apiOnly']);
+  const plannedHours = realtimeEnabled ? null : apiOnly !== false ? [] : [...new Set([Number(String(autoTime).split(':')[0]), ...String(rtExtraHours).split(/[,\s]+/).map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= 23)])];
   const days = Object.keys(store).sort(); const day = days[days.length - 1]; const snaps = day ? fixRtDay(recomputeRtDay(DATA, store[day])) : [];   // 지금 마진·옵션 연결로 다시 계산한 뒤,   // 덜 읽힌 시각은 이전 값으로 채워 누적이 줄지 않게
   const won = (v) => fmtWon(v) + '원'; const pct = (v) => Math.round((v || 0) * 100) + '%';
   let h = `<div class="row"><h2 style="margin:0">⏱ 실시간 ROAS <span class="sub">${day ? `${day}${day === localIso(today) ? ' (오늘)' : ''}` : '아직 기록 없음'}</span></h2><span class="grow"></span><span class="sub">매 정시 자동: ${realtimeEnabled ? `<b>켜짐</b> (${realtimeFrom}시~${realtimeTo}시)` : '꺼짐 — 데이터 · 설정 → 매일 자동 수집에서 켜기'}</span><button class="btn sm primary" id="rt-now">지금 받기</button></div>`;
@@ -207,7 +208,8 @@ async function renderRealtime() {
     if (day === localIso(today)) {
       const { ccrealtimeNotes = {} } = await chrome.storage.local.get('ccrealtimeNotes'); const notes = ccrealtimeNotes[day] || {};
       const have = new Set(snaps.map((x) => x.hour)); const nowH = new Date().getHours(); const miss = [];
-      for (let hh = Number(realtimeFrom); hh <= Math.min(Number(realtimeTo), nowH); hh++) if (!have.has(hh) && !(hh === nowH && new Date().getMinutes() < 5)) miss.push(hh);
+      const expect = plannedHours || Array.from({ length: Math.max(0, Number(realtimeTo) - Number(realtimeFrom) + 1) }, (_, i) => Number(realtimeFrom) + i);
+      for (const hh of expect) if (hh <= nowH && !have.has(hh) && !(hh === nowH && new Date().getMinutes() < 5)) miss.push(hh);
       if (miss.length) {   // 같은 이유끼리 묶어 짧게: '기록 없음: 1·4·7시 (…)', '15시: 광고 표를 찾지 못했습니다'
         const groups = new Map(); for (const hh of miss) { const why = notes[hh] && !notes[hh].ok ? notes[hh].why.slice(0, 80) : ''; if (!groups.has(why)) groups.set(why, []); groups.get(why).push(hh); }
         const parts = [...groups].map(([why, hs]) => `<b>${hs.map((x) => x + '시').join('·')}</b> ${why ? `(${esc(why)})` : '(기록 없음 — PC·크롬이 꺼져 있었거나 잠자기, 또는 확장이 멈춤)'}`);
