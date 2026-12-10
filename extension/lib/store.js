@@ -1124,3 +1124,25 @@ export async function safeEndIso(now = new Date()) {
   if (now.getHours() * 60 + now.getMinutes() < hh * 60 + mm) y.setDate(y.getDate() - 1);
   return `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, '0')}-${String(y.getDate()).padStart(2, '0')}`;
 }
+
+// 실시간(오늘 지금까지) 숫자로 '지금 할 일' — 주문이 몰리기 전(18시 등)에 손볼 것만, 광고비가 어느 정도 쓰인 캠페인만
+// 오늘 광고매출은 전환이 늦게 잡혀 실제보다 낮게 보이므로 허용 하한의 80% 밑이면서 예상 순이익이 마이너스일 때만 '올리기'
+export function rtActions(d, snap, today, { minSpend = 20000 } = {}) {
+  const out = []; const won = (v) => `${Math.round(v).toLocaleString('ko-KR')}원`; const pc = (v) => `${Math.round(v * 100)}%`;
+  const lastBudget = (c) => { for (const dt of Object.keys(d.ads || {}).sort().reverse()) { const b = d.ads[dt]?.[c]?.budget; if (b) return b; } return 0; };
+  for (const [c, x] of Object.entries(snap?.camps || {})) {
+    if (!(x.spend >= minSpend)) continue;
+    const zero = zeroRoasAt(d, c, today) || zeroRoasDefault(d); const band = roasBand(d.campMode?.[c] || null, today);
+    const lo = zero * band.min, hi = zero * band.good; const roas = x.ad_roas || 0;
+    const target = x.target_roas || targetAt(d, c, today) || null;
+    if (roas < lo * 0.8 && (x.profit ?? -1) < 0) {
+      const rec = recommendTarget({ roas, spend: x.spend, clicks: x.clicks || 0, orders: x.ad_orders || 0 }, zero, band, target);
+      if (rec && rec.dir === 'up') out.push({ campaign: c, kind: 'up', value: rec.value, text: `${c}: 오늘 광고비 ${won(x.spend)} · 광고 ROAS ${pc(roas)} (허용 하한 ${pc(lo)}) · 예상 순이익 ${won(x.profit ?? 0)} → 목표 ${target ? pc(target) + '→' : ''}${pc(rec.value)}`, why: rec.why, loss: x.profit ?? 0 });
+      else out.push({ campaign: c, kind: 'watch', text: `${c}: 오늘 광고비 ${won(x.spend)} · 광고 ROAS ${pc(roas)} (허용 하한 ${pc(lo)}) — 아직 데이터가 적어 지켜보기`, loss: x.profit ?? 0 });
+    } else if (roas >= hi) {
+      const b = lastBudget(c);
+      if (b && x.spend >= b * 0.7) out.push({ campaign: c, kind: 'budget', text: `${c}: 광고 ROAS ${pc(roas)} 로 좋고 예산의 ${pc(x.spend / b)} 를 썼습니다 (예산 ${won(b)}) → 저녁 주문 전에 예산 늘리기 검토`, loss: 0 });
+    }
+  }
+  return out.sort((a, b) => (a.kind === 'up' ? 0 : a.kind === 'watch' ? 1 : 2) - (b.kind === 'up' ? 0 : b.kind === 'watch' ? 1 : 2) || a.loss - b.loss);
+}

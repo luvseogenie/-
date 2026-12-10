@@ -1051,6 +1051,14 @@ async function realtimeRun(manual = false, retry = false) {
     const prev = earlier.slice(-1)[0] || null;
     await chrome.storage.local.set({ [RT.KEY_RT]: RT.addSnapshot(store, snap) }); await rtNote(h, true, '');
     const text = RT.summaryText(snap, prev); await log(`[실시간] ${text} (판매: ${salesVia})`); notify(text.slice(0, 250));
+    // 지금 할 일 (목표효율 올리기 · 예산 늘리기) + 광고센터에서 읽은 지금 목표효율을 기록 (따로 적지 않아도 되게)
+    try {
+      let tg = 0; for (const [c, x] of Object.entries(snap.camps || {})) if (x.target_roas && Math.abs((S.targetAt(d, c, t) || 0) - x.target_roas) > 0.005) { S.setTargetRoas(d, c, x.target_roas, t); tg++; }
+      if (tg) { S.applyTargetLog(d); await S.save(d); await log(`[실시간] 광고센터의 지금 목표효율 ${tg}개 캠페인을 기록했습니다`); }
+      const acts = S.rtActions(d, snap, t);
+      await chrome.storage.local.set({ rtActions: { date: t, hour: snap.hour, items: acts } });
+      if (acts.length) { for (const a of acts) await log(`[할 일] ${a.text}${a.why ? ` (${a.why})` : ''}`); notify(`지금 할 일 ${acts.length}건 — ${acts.slice(0, 2).map((a) => a.text).join(' / ')}`.slice(0, 250)); }
+    } catch (e) { await log(`[할 일] 계산 실패: ${e.message}`); }
     return { ok: true, snap };
   } finally { rtRunning = false; }
 }

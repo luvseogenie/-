@@ -2043,3 +2043,16 @@ console.log('extension logic: all checks passed');
   assert.deepEqual([snap.camps[C].revenue, snap.camps[C].qty, snap.camps[C].margin], [30000, 3, 9000]);
   console.log('realtime snapshot accepts orders-API sales rows: all checks passed');
 }
+
+// 실시간 '지금 할 일': 손해 캠페인은 목표 올리기, 효율 좋고 예산이 거의 소진된 캠페인은 예산 늘리기, 작은 캠페인은 조용히
+{
+  const S4 = await import('../../extension/lib/store.js');
+  const d = { ads: { '2026-12-09': { A: { budget: 100000 }, B: { budget: 100000 } } }, zeroRoas: { A: [{ from: '', value: 3 }], B: [{ from: '', value: 3 }], C: [{ from: '', value: 3 }] }, margins: [], options: [] };
+  const snap = { camps: {
+    A: { spend: 80000, ad_roas: 1.8, profit: -30000, clicks: 300, ad_orders: 12, target_roas: 4.7 },   // 하한 300% 의 80%(240%) 밑, 손해
+    B: { spend: 75000, ad_roas: 5.0, profit: 40000, clicks: 300, ad_orders: 20 },                        // 여유 + 예산 75% 사용
+    C: { spend: 10000, ad_roas: 0.5, profit: -8000, clicks: 20, ad_orders: 1 } } };                      // 광고비 작아 제외
+  const acts = S4.rtActions(d, snap, '2026-12-10');
+  assert.deepEqual(acts.map((a) => [a.campaign, a.kind, a.value ?? null]), [['A', 'up', 6.1], ['B', 'budget', null]]);
+  console.log('realtime actions suggest raising targets or budgets only where it matters: all checks passed');
+}
