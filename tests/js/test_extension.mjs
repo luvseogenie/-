@@ -2031,3 +2031,15 @@ console.log('extension logic: all checks passed');
   assert.deepEqual(r.items.map((x) => [x.campaign, x.value]), [['66. 양털 작업복 바지_261022', 5.2], ['0. 소량 재고 및 광고 안 도는 것들', 10]]);
   console.log('campaign numbers shared by old and new campaigns pick the running/latest one: all checks passed');
 }
+
+// 실시간: 주문 API 로 만든 오늘 판매 줄도 실시간 계산에 그대로 들어간다 (윙 판매 화면 대신)
+{
+  const CP = await import('../../extension/lib/cpapi.js'); const RT = await import('../../extension/lib/realtime.js');
+  const now = new Date(); const t = RT.todayIso(now); const C = '72. 리본';
+  const by = CP.ordersByDay([{ orderId: 1, paidAt: Date.now() - 60000, orderItems: [{ vendorItemId: 111, salesQuantity: 3, unitSalesPrice: '10,000', productName: 'DUGN 리본 레드' }] }]);
+  const sales = Object.values(Object.values(by)[0] || {}).map((x) => ({ date: t, option_id: x.option_id, product_name: x.product_name, option_name: x.product_name, product_id: '', revenue: x.revenue, quantity: x.quantity, sales_type: '로켓그로스', source: 'api' }));
+  const d = { options: [{ option_id: '111', campaign: C, product_name: 'DUGN 리본 레드' }], margins: [{ option_id: '111', effective_from: '', margin: 3000, note: '' }], sales: {}, ads: {}, ignore: { ids: [], words: [] } };
+  const snap = RT.computeSnapshot(d, sales, [{ campaign: C, spend: 5000, ad_revenue: 20000 }], now);
+  assert.deepEqual([snap.camps[C].revenue, snap.camps[C].qty, snap.camps[C].margin], [30000, 3, 9000]);
+  console.log('realtime snapshot accepts orders-API sales rows: all checks passed');
+}

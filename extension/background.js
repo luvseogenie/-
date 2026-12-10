@@ -1024,10 +1024,21 @@ async function realtimeRun(manual = false, retry = false) {
       if (got.rows?.length) ads = got.rows;
       else errs.push(`광고: 캠페인 표에 '오늘 누적광고비' 칸이 없고 화면 기간도 오늘이 아닙니다 (표 제목: ${(got.headers || []).join(' | ').slice(0, 300)})`);
     } catch (e) { errs.push('광고: ' + e.message); }
-    const t0 = Date.now();
-    try { await collectKind('sales', t, { realtime: true }); } catch (e) { errs.push('판매: ' + e.message); }
-    const got = (await chrome.storage.local.get(RT.KEY_RT_SALES))[RT.KEY_RT_SALES];
-    if (got && got.date === t && got.at >= t0 - 1000) sales = got.rows; else if (!errs.some((x) => x.startsWith('판매'))) errs.push('판매: 오늘 판매 리포트를 받지 못함');
+    // 오늘 판매: Open API 키가 있으면 주문 API 로 (윙 판매 화면을 열지 않음). API 가 실패했을 때만 예전처럼 화면
+    const cpc = await cpReady(); let salesVia = '';
+    if (cpc) {
+      try {
+        const r = await CP.rgOrders(cpc, t, t); const by = CP.ordersByDay(r.orders); const names = cpNames(await S.load());
+        sales = Object.values(by[t] || {}).map((x) => { const n = names[x.option_id] || {}; return { date: t, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', revenue: x.revenue, quantity: x.quantity, orders: x.orders, sales_type: '로켓그로스', source: 'api' }; });
+        salesVia = `주문 API ${r.orders.length}건`;
+      } catch (e) { errs.push('판매(주문 API): ' + e.message); }
+    }
+    if (!sales) {
+      const t0 = Date.now();
+      try { await collectKind('sales', t, { realtime: true }); } catch (e) { errs.push('판매: ' + e.message); }
+      const got = (await chrome.storage.local.get(RT.KEY_RT_SALES))[RT.KEY_RT_SALES];
+      if (got && got.date === t && got.at >= t0 - 1000) { sales = got.rows; salesVia = '윙 판매 화면'; } else if (!errs.some((x) => x.startsWith('판매:'))) errs.push('판매: 오늘 판매 리포트를 받지 못함');
+    }
     if (!ads || !sales) {
       await log(`[실시간] ${h}시 실패 — ${errs.join(' / ').slice(0, 500)}`); await rtNote(h, false, errs[0] || '실패');
       if (manual) notify(`실시간 ROAS 를 받지 못했습니다: ${errs[0] || ''}`.slice(0, 200)); else await rtRetryLater(h, 10, '받지 못함');
@@ -1039,7 +1050,7 @@ async function realtimeRun(manual = false, retry = false) {
     if (snap.carried) await log(`[실시간] ${snap.hour}시: 광고센터에서 덜 읽힌 캠페인 ${snap.carried}개는 이전 시각 광고비로 채웠습니다 (누적은 줄 수 없음)`);
     const prev = earlier.slice(-1)[0] || null;
     await chrome.storage.local.set({ [RT.KEY_RT]: RT.addSnapshot(store, snap) }); await rtNote(h, true, '');
-    const text = RT.summaryText(snap, prev); await log(`[실시간] ${text}`); notify(text.slice(0, 250));
+    const text = RT.summaryText(snap, prev); await log(`[실시간] ${text} (판매: ${salesVia})`); notify(text.slice(0, 250));
     return { ok: true, snap };
   } finally { rtRunning = false; }
 }
