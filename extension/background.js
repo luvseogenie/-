@@ -925,7 +925,7 @@ async function cpOrdersSync({ days = 7 } = {}) {
   const c = await cpReady(); if (!c) return { ok: false, error: '쿠팡 Open API 키가 없습니다 (데이터 · 설정 → 쿠팡 Open API)' };
   const to = yesterdayIso(); const from = CP.addDaysIso(to, -(Math.max(1, Math.min(90, days)) - 1));
   try {
-    const r = await CP.rgOrders(c, from, to);
+    const r = await CP.rgOrders(c, from, CP.addDaysIso(to, 1));   // 끝 날짜를 포함하지 않는 방식일 수 있어 하루 더 (salesFromOrders 가 from~to 만 씀)
     // 반품·취소 (완료된 것만). 고객 이름·전화·주소는 받자마자 버리고 주문번호·옵션ID·수량만 쓴다
     let rt = { returns: [], pages: 0 }, rtErr = '';
     try { rt = await CP.returnsRange(c, from, RT.todayIso()); } catch (e) { rtErr = e.message; }
@@ -1028,9 +1028,13 @@ async function realtimeRun(manual = false, retry = false) {
     const cpc = await cpReady(); let salesVia = '';
     if (cpc) {
       try {
-        const r = await CP.rgOrders(cpc, t, t); const by = CP.ordersByDay(r.orders); const names = cpNames(await S.load());
-        sales = Object.values(by[t] || {}).map((x) => { const n = names[x.option_id] || {}; return { date: t, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', revenue: x.revenue, quantity: x.quantity, orders: x.orders, sales_type: '로켓그로스', source: 'api' }; });
-        salesVia = `주문 API ${r.orders.length}건`;
+        // 끝 날짜를 '포함하지 않는' 방식일 수 있어 내일까지로 묻고 오늘 결제분만 쓴다 (내일 날짜를 거절하면 오늘까지로)
+        let r; try { r = await CP.rgOrders(cpc, t, CP.addDaysIso(t, 1)); } catch { r = await CP.rgOrders(cpc, t, t); }
+        const by = CP.ordersByDay(r.orders); const names = cpNames(await S.load());
+        const rows = Object.values(by[t] || {}).map((x) => { const n = names[x.option_id] || {}; return { date: t, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', revenue: x.revenue, quantity: x.quantity, orders: x.orders, sales_type: '로켓그로스', source: 'api' }; });
+        // 광고비는 나갔는데 주문이 0건이면 API 에 오늘 주문이 아직 안 잡힌 것 → 이번만 윙 판매 화면으로 (0원으로 기록하지 않게)
+        if (!rows.length && (ads || []).some((a) => (a.spend || 0) > 0)) await log(`[실시간] 주문 API 에 오늘 결제 주문이 0건입니다 (받은 주문 ${r.orders.length}건) — 아직 안 잡힌 것으로 보고 이번만 윙 판매 화면으로 받습니다`);
+        else { sales = rows; salesVia = `주문 API 오늘 ${rows.reduce((a, x) => a + x.orders, 0)}건`; }
       } catch (e) { errs.push('판매(주문 API): ' + e.message); }
     }
     if (!sales) {
