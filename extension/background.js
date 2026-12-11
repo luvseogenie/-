@@ -1006,6 +1006,30 @@ async function rtRetryLater(h, minutes, why) {
   await chrome.storage.local.set({ rtRetry: { key, n } }); await chrome.alarms.create('realtime-retry', { delayInMinutes: minutes });
   await log(`[실시간] ${h}시: ${why} — ${minutes}분 뒤 다시 시도합니다 (${n}/4)`);
 }
+// 오늘 로켓그로스 주문 (주문 API) → 실시간용 판매 줄. 끝 날짜를 포함하지 않는 방식일 수 있어 내일까지로 묻고 오늘 결제분만
+async function apiTodayOrders(c, t) {
+  let r; try { r = await CP.rgOrders(c, t, CP.addDaysIso(t, 1)); } catch { r = await CP.rgOrders(c, t, t); }
+  const names = cpNames(await S.load());
+  const toRows = (orders) => Object.values(CP.ordersByDay(orders)[t] || {}).map((x) => { const n = names[x.option_id] || {}; return { date: t, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', revenue: x.revenue, quantity: x.quantity, orders: x.orders, sales_type: '로켓그로스', source: 'api' }; });
+  return { orders: r.orders, toRows };
+}
+// 오늘 실시간 기록 중 판매가 0으로 들어간 시각을 주문의 결제 시각으로 다시 채움 (쿠팡 화면은 열지 않음)
+function backfillRtDay(d, list, orders, toRows, skipHour = null) {
+  let fixed = 0;
+  const out = (list || []).map((x) => { if (!x?.raw || (x.raw.sales || []).length || !(x.total?.spend > 0) || x.hour === skipHour) return x; const rows = toRows(orders.filter((o) => Number(o.paidAt) <= x.at)); if (!rows.length) return x; fixed++; return RT.computeSnapshot(d, rows, x.raw.ads, new Date(x.at)); });
+  return { list: out, fixed };
+}
+async function rtBackfill() {
+  const c = await cpReady(); if (!c) return { ok: false, error: '쿠팡 Open API 키가 없습니다' };
+  const t = RT.todayIso(); const store = (await chrome.storage.local.get(RT.KEY_RT))[RT.KEY_RT] || {}; if (!store[t]?.length) return { ok: false, error: '오늘 실시간 기록이 없습니다' };
+  try {
+    const { orders, toRows } = await apiTodayOrders(c, t); const today = toRows(orders);
+    const d = await S.load(); const r = backfillRtDay(d, store[t], orders, toRows);
+    if (r.fixed) { store[t] = r.list; await chrome.storage.local.set({ [RT.KEY_RT]: store }); }
+    await log(`[실시간] 주문 API 로 매출 다시 채우기: 받은 주문 ${orders.length}건, 오늘 결제 ${today.reduce((a, x) => a + x.orders, 0)}건 → 고친 시각 ${r.fixed}개`);
+    return { ok: true, fixed: r.fixed, todayOrders: today.reduce((a, x) => a + x.orders, 0), orders: orders.length };
+  } catch (e) { await log(`[실시간] 매출 다시 채우기 실패: ${e.message}`); return { ok: false, error: e.message }; }
+}
 async function realtimeRun(manual = false, retry = false) {
   const s = await getSettings(); const h = new Date().getHours();
   if (apiOnlyOn(s)) return { ok: false, skipped: true, error: API_ONLY_MSG };
@@ -1029,9 +1053,7 @@ async function realtimeRun(manual = false, retry = false) {
     if (cpc) {
       try {
         // 끝 날짜를 '포함하지 않는' 방식일 수 있어 내일까지로 묻고 오늘 결제분만 쓴다 (내일 날짜를 거절하면 오늘까지로)
-        let r; try { r = await CP.rgOrders(cpc, t, CP.addDaysIso(t, 1)); } catch { r = await CP.rgOrders(cpc, t, t); }
-        const names = cpNames(await S.load());
-        toRows = (orders) => Object.values(CP.ordersByDay(orders)[t] || {}).map((x) => { const n = names[x.option_id] || {}; return { date: t, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', revenue: x.revenue, quantity: x.quantity, orders: x.orders, sales_type: '로켓그로스', source: 'api' }; });
+        const r = await apiTodayOrders(cpc, t); toRows = r.toRows;
         const rows = toRows(r.orders); apiOrders = r.orders;
         // 광고비는 나갔는데 주문이 0건이면 API 에 오늘 주문이 아직 안 잡힌 것 → 이번만 윙 판매 화면으로 (0원으로 기록하지 않게)
         if (!rows.length && (ads || []).some((a) => (a.spend || 0) > 0)) await log(`[실시간] 주문 API 에 오늘 결제 주문이 0건입니다 (받은 주문 ${r.orders.length}건) — 아직 안 잡힌 것으로 보고 이번만 윙 판매 화면으로 받습니다`);
@@ -1052,7 +1074,7 @@ async function realtimeRun(manual = false, retry = false) {
     const d = await S.load(); const store = (await chrome.storage.local.get(RT.KEY_RT))[RT.KEY_RT] || {};
     // 오늘 앞 시각 기록 중 판매가 0으로 들어간 것(주문을 못 받았던 때)은 주문의 결제 시각으로 그 시각까지의 판매를 다시 채운다
     if (apiOrders && toRows && store[t]) {
-      let fixed = 0; store[t] = store[t].map((x) => { if (!x?.raw || (x.raw.sales || []).length || !(x.total?.spend > 0) || x.hour === new Date().getHours()) return x; const rows = toRows(apiOrders.filter((o) => Number(o.paidAt) <= x.at)); if (!rows.length) return x; fixed++; return RT.computeSnapshot(d, rows, x.raw.ads, new Date(x.at)); });
+      const bf = backfillRtDay(d, store[t], apiOrders, toRows, new Date().getHours()); store[t] = bf.list; const fixed = bf.fixed;
       if (fixed) await log(`[실시간] 판매가 0으로 들어갔던 앞 시각 기록 ${fixed}개를 주문의 결제 시각으로 다시 채웠습니다`);
     }
     const earlier = (store[t] || []).filter((x) => x.hour !== new Date().getHours());
@@ -1687,6 +1709,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     else if (msg.type === 'downloadUrl') { sendResponse({ ok: true }); if (msg.url && Date.now() < expectUntil) await fetchAndImport(msg.url, msg.how || '', sender?.tab?.url || sender?.url); else await log(`[다운로드] 기다리는 중이 아닐 때 새 창 주소가 잡혔습니다 (무시): ${String(msg.url || '').slice(0, 100)}`); }
     else if (msg.type === 'expectReport') { expectUntil = Date.now() + 120000; expectDate = msg.date || null; sendResponse({ ok: true }); }
     else if (msg.type === 'inventoryNow') { if (rtRunning || autoRunning || job.running) sendResponse({ ok: false, error: '다른 수집 중입니다. 끝난 뒤 다시 누르세요' }); else { autoRunning = true; try { sendResponse(await inventoryRun(true)); } finally { autoRunning = false; } } }
+    else if (msg.type === 'rtBackfill') { sendResponse(await rtBackfill()); }
     else if (msg.type === 'realtimeNow') { sendResponse(await realtimeRun(true)); }
     else if (msg.type === 'cpApiSave') { const { cpApi: cur = {} } = await chrome.storage.local.get('cpApi'); const nx = { vendorId: String(msg.vendorId || '').trim().toUpperCase(), accessKey: String(msg.accessKey || '').trim() || cur.accessKey || '', secretKey: String(msg.secretKey || '').trim() || cur.secretKey || '' }; await chrome.storage.local.set({ cpApi: nx }); await log(`[Open API] 키 저장 (업체코드 ${nx.vendorId}, Access Key …${nx.accessKey.slice(-4)})`); sendResponse({ ok: CP.credsOk(nx) }); }
     else if (msg.type === 'cpOrdersSync') { sendResponse(await cpOrdersSync({ days: msg.days || 30 })); }

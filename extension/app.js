@@ -175,7 +175,7 @@ async function renderRealtime() {
   const won = (v) => fmtWon(v) + '원'; const pct = (v) => Math.round((v || 0) * 100) + '%';
   const { rtActions: rta } = await chrome.storage.local.get('rtActions');
   const actBox = rta?.date === day && rta.items?.length ? `<div class="notice" style="margin:8px 0;background:#fff6e5;border-color:#f0c36d"><b>🔔 지금 할 일 (${rta.hour}시 기준)</b>${rta.items.map((a) => `<div style="margin-top:3px">${a.kind === 'up' ? '▲' : a.kind === 'budget' ? '💰' : '👀'} ${esc(a.text)}${a.why ? ` <span class="sub" style="font-size:11px">— ${esc(a.why)}</span>` : ''}</div>`).join('')}<div class="sub" style="margin-top:4px;font-size:11.5px">오늘 광고매출은 전환이 늦게 잡혀 실제보다 낮게 보입니다. 목표효율은 광고센터에서 직접 바꾸세요.</div></div>` : '';
-  let h = `<div class="row"><h2 style="margin:0">⏱ 실시간 ROAS <span class="sub">${day ? `${day}${day === localIso(today) ? ' (오늘)' : ''}` : '아직 기록 없음'}</span></h2><span class="grow"></span><span class="sub">매 정시 자동: ${realtimeEnabled ? `<b>켜짐</b> (${realtimeFrom}시~${realtimeTo}시)` : '꺼짐 — 데이터 · 설정 → 매일 자동 수집에서 켜기'}</span><button class="btn sm primary" id="rt-now">지금 받기</button></div>`;
+  let h = `<div class="row"><h2 style="margin:0">⏱ 실시간 ROAS <span class="sub">${day ? `${day}${day === localIso(today) ? ' (오늘)' : ''}` : '아직 기록 없음'}</span></h2><span class="grow"></span><span class="sub">매 정시 자동: ${realtimeEnabled ? `<b>켜짐</b> (${realtimeFrom}시~${realtimeTo}시)` : '꺼짐 — 데이터 · 설정 → 매일 자동 수집에서 켜기'}</span>${day === localIso(today) && snaps.some((x) => !(x.total?.revenue > 0) && x.total?.spend > 0) ? '<button class="btn sm" id="rt-backfill" title="쿠팡 화면은 열지 않고 Open API 주문의 결제 시각으로 그 시각까지의 매출을 다시 계산합니다">매출 0원 기록 다시 채우기 (주문 API)</button> ' : ''}<button class="btn sm primary" id="rt-now">지금 받기</button></div>`;
   h += actBox;
   { const { ccrealtimeLast: L } = await chrome.storage.local.get('ccrealtimeLast');
     if (L && !L.ok && Date.now() - L.at < 3 * 3600000) h += `<div class="notice" style="background:#fff3c4;border-color:#f0d98a;color:#6b4a00;margin:6px 0">⚠️ ${L.hour}시 실시간을 받지 못했습니다 (${esc(L.why)}). 같은 시각 안에서 몇 분 뒤 자동으로 다시 시도합니다. 급하면 [지금 받기]를 누르세요.</div>`; }
@@ -248,6 +248,7 @@ async function renderRealtime() {
     hourCompareChart($('#rt-ch-rev'), rtChart.hours, ser('revenue'), { fmt: wonS });
     hourCompareChart($('#rt-ch-spend'), rtChart.hours, ser('spend'), { fmt: wonS });
   }
+  const bfb = $('#rt-backfill'); if (bfb) bfb.onclick = async () => { bfb.disabled = true; bfb.textContent = '다시 채우는 중…'; const r = await chrome.runtime.sendMessage({ type: 'rtBackfill' }).catch((e) => ({ ok: false, error: e.message })); toast(r?.ok ? (r.fixed ? `${r.fixed}개 시각의 매출을 다시 채웠습니다 (오늘 결제 주문 ${r.todayOrders}건)` : `주문 API 에 오늘 결제 주문이 ${r.todayOrders}건이라 채울 것이 없습니다 (받은 주문 ${r.orders}건)`) : '실패: ' + (r?.error || ''), r?.ok && r.fixed ? '' : 'err'); await renderRealtime(); };
   $('#rt-now').onclick = async () => { const b = $('#rt-now'); b.disabled = true; b.textContent = '받는 중… (1~2분)'; const r = await chrome.runtime.sendMessage({ type: 'realtimeNow' }).catch((e) => ({ ok: false, error: e.message })); if (!r?.ok) toast('실시간 ROAS 를 받지 못했습니다: ' + (r?.error || '').slice(0, 150), 'err'); await renderRealtime(); };
 }
 try { chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.ccrealtime) renderRealtime(); }); } catch { /* 무시 */ }
