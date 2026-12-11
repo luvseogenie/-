@@ -1025,13 +1025,14 @@ async function realtimeRun(manual = false, retry = false) {
       else errs.push(`광고: 캠페인 표에 '오늘 누적광고비' 칸이 없고 화면 기간도 오늘이 아닙니다 (표 제목: ${(got.headers || []).join(' | ').slice(0, 300)})`);
     } catch (e) { errs.push('광고: ' + e.message); }
     // 오늘 판매: Open API 키가 있으면 주문 API 로 (윙 판매 화면을 열지 않음). API 가 실패했을 때만 예전처럼 화면
-    const cpc = await cpReady(); let salesVia = '';
+    const cpc = await cpReady(); let salesVia = ''; let apiOrders = null; let toRows = null;
     if (cpc) {
       try {
         // 끝 날짜를 '포함하지 않는' 방식일 수 있어 내일까지로 묻고 오늘 결제분만 쓴다 (내일 날짜를 거절하면 오늘까지로)
         let r; try { r = await CP.rgOrders(cpc, t, CP.addDaysIso(t, 1)); } catch { r = await CP.rgOrders(cpc, t, t); }
-        const by = CP.ordersByDay(r.orders); const names = cpNames(await S.load());
-        const rows = Object.values(by[t] || {}).map((x) => { const n = names[x.option_id] || {}; return { date: t, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', revenue: x.revenue, quantity: x.quantity, orders: x.orders, sales_type: '로켓그로스', source: 'api' }; });
+        const names = cpNames(await S.load());
+        toRows = (orders) => Object.values(CP.ordersByDay(orders)[t] || {}).map((x) => { const n = names[x.option_id] || {}; return { date: t, option_id: x.option_id, product_name: n.product_name || x.product_name || '', option_name: n.option_name || x.product_name || '', product_id: n.product_id || '', revenue: x.revenue, quantity: x.quantity, orders: x.orders, sales_type: '로켓그로스', source: 'api' }; });
+        const rows = toRows(r.orders); apiOrders = r.orders;
         // 광고비는 나갔는데 주문이 0건이면 API 에 오늘 주문이 아직 안 잡힌 것 → 이번만 윙 판매 화면으로 (0원으로 기록하지 않게)
         if (!rows.length && (ads || []).some((a) => (a.spend || 0) > 0)) await log(`[실시간] 주문 API 에 오늘 결제 주문이 0건입니다 (받은 주문 ${r.orders.length}건) — 아직 안 잡힌 것으로 보고 이번만 윙 판매 화면으로 받습니다`);
         else { sales = rows; salesVia = `주문 API 오늘 ${rows.reduce((a, x) => a + x.orders, 0)}건`; }
@@ -1049,6 +1050,11 @@ async function realtimeRun(manual = false, retry = false) {
       return { ok: false, error: errs.join(' / ') };
     }
     const d = await S.load(); const store = (await chrome.storage.local.get(RT.KEY_RT))[RT.KEY_RT] || {};
+    // 오늘 앞 시각 기록 중 판매가 0으로 들어간 것(주문을 못 받았던 때)은 주문의 결제 시각으로 그 시각까지의 판매를 다시 채운다
+    if (apiOrders && toRows && store[t]) {
+      let fixed = 0; store[t] = store[t].map((x) => { if (!x?.raw || (x.raw.sales || []).length || !(x.total?.spend > 0) || x.hour === new Date().getHours()) return x; const rows = toRows(apiOrders.filter((o) => Number(o.paidAt) <= x.at)); if (!rows.length) return x; fixed++; return RT.computeSnapshot(d, rows, x.raw.ads, new Date(x.at)); });
+      if (fixed) await log(`[실시간] 판매가 0으로 들어갔던 앞 시각 기록 ${fixed}개를 주문의 결제 시각으로 다시 채웠습니다`);
+    }
     const earlier = (store[t] || []).filter((x) => x.hour !== new Date().getHours());
     const snap = RT.carryForward(RT.computeSnapshot(d, sales, ads), earlier);   // 광고센터 표를 덜 읽어 누적 광고비가 줄어드는 일 방지
     if (snap.carried) await log(`[실시간] ${snap.hour}시: 광고센터에서 덜 읽힌 캠페인 ${snap.carried}개는 이전 시각 광고비로 채웠습니다 (누적은 줄 수 없음)`);
