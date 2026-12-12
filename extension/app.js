@@ -186,9 +186,11 @@ async function renderRealtime() {
     // 어제 같은 시각 비교: 어제 기록 중 그 시각(없으면 그 전 가장 가까운 시각)
     const prevDay = addDays(day, -1); const ySnaps = store[prevDay] ? fixRtDay(recomputeRtDay(DATA, store[prevDay])) : [];
     const yAt = (hh) => { let r = null; for (const y of ySnaps) if (y.hour <= hh) r = y; return r; };
-    const yl = yAt(last.hour); const yt = yl?.total || null;
-    const vsWon = (a, b) => (b == null ? '' : `<div class="sub" style="font-size:11px">어제 ${yl.hour}시 ${won(b)} <span class="${a - b >= 0 ? 'pos' : 'neg'}">(${a - b >= 0 ? '+' : ''}${fmtWon(a - b)})</span></div>`);
-    const vsPct = (a, b) => (b == null ? '' : `<div class="sub" style="font-size:11px">어제 ${yl.hour}시 ${pct(b)} <span class="${a - b >= 0 ? 'pos' : 'neg'}">(${a - b >= 0 ? '+' : ''}${Math.round((a - b) * 100)}%p)</span></div>`);
+    const yl = yAt(last.hour); const ys = last.yday || null; const yt = ys || yl?.total || null;
+    const hm = (ms) => new Date(ms).toTimeString().slice(0, 5);
+    const yLabel = ys ? `어제 같은 시각 ${hm(ys.at)}${ys.spendGapMin > 30 ? ' (광고비는 앞뒤 기록으로 추정)' : ''}` : yl ? `어제 ${yl.hour}시` : '';
+    const vsWon = (a, b) => (b == null ? '' : `<div class="sub" style="font-size:11px">${yLabel} ${won(b)} <span class="${a - b >= 0 ? 'pos' : 'neg'}">(${a - b >= 0 ? '+' : ''}${fmtWon(a - b)})</span></div>`);
+    const vsPct = (a, b) => (b == null ? '' : `<div class="sub" style="font-size:11px">${yLabel} ${pct(b)} <span class="${a - b >= 0 ? 'pos' : 'neg'}">(${a - b >= 0 ? '+' : ''}${Math.round((a - b) * 100)}%p)</span></div>`);
     // 실시간 ROAS 색: 400% 이상 초록, 300% 이하 빨강, 그 사이 검정
     const roasCls = (v, spend = 1) => { if (!spend) return ''; const r = Math.round((v || 0) * 100); return r >= 400 ? 'roas-hi' : r <= 300 ? 'roas-lo' : ''; };   // 화면에 보이는 반올림 % 기준
     h += `<div class="cp-kpis">${[['광고비(누적)', won(t.spend), yt && vsWon(t.spend, yt.spend)], ['매출(누적)', won(t.revenue), yt && vsWon(t.revenue, yt.revenue)], ['실시간 ROAS', `<span class="${roasCls(t.roas, t.spend)}">${pct(t.roas)}</span>`, yt && vsPct(t.roas, yt.roas)], ['광고센터 ROAS', last.adRevenueKnown === false ? '-' : pct(t.ad_roas), ''], ['예상 순이익', won(t.profit), yt && vsWon(t.profit, yt.profit)], ['기준 시각', new Date(last.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }), yt ? '' : '<div class="sub" style="font-size:11px">어제 기록 없음</div>']].map(([k, v, cmp]) => `<div class="kpi"><div class="k">${k}</div><div class="v num">${v}</div>${cmp || ''}</div>`).join('')}</div>`;

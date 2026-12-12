@@ -2056,3 +2056,20 @@ console.log('extension logic: all checks passed');
   assert.deepEqual(acts.map((a) => [a.campaign, a.kind, a.value ?? null]), [['A', 'up', 6.1], ['B', 'budget', null]]);
   console.log('realtime actions suggest raising targets or budgets only where it matters: all checks passed');
 }
+
+// 실시간: 어제 '같은 시각(분까지)' — 판매는 결제 시각으로 정확히, 광고비는 어제 기록 사이를 시간 비례로
+{
+  const RT = await import('../../extension/lib/realtime.js'); const CP = await import('../../extension/lib/cpapi.js');
+  const iso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  const today = new Date(); today.setHours(13, 27, 0, 0); const t = iso(today); const yd = new Date(today); yd.setDate(yd.getDate() - 1); const y = iso(yd);
+  const at = (h, m) => { const x = new Date(yd); x.setHours(h, m, 0, 0); return x.getTime(); };
+  const C = '72. 리본'; const d = { options: [{ option_id: '111', campaign: C, product_name: 'DUGN 리본' }], margins: [{ option_id: '111', effective_from: '', margin: 3000, note: '' }], ads: { [y]: { [C]: { spend: 240000 } } }, sales: {} };
+  const store = { [y]: [{ at: at(13, 0), hour: 13, total: { spend: 60000 } }, { at: at(18, 0), hour: 18, total: { spend: 120000 } }] };
+  const orders = [{ orderId: 1, paidAt: at(10, 0), orderItems: [{ vendorItemId: 111, salesQuantity: 2, unitSalesPrice: '10000', productName: 'DUGN 리본' }] }, { orderId: 2, paidAt: at(13, 20), orderItems: [{ vendorItemId: 111, salesQuantity: 1, unitSalesPrice: '10000', productName: 'DUGN 리본' }] }, { orderId: 3, paidAt: at(13, 40), orderItems: [{ vendorItemId: 111, salesQuantity: 5, unitSalesPrice: '10000', productName: 'DUGN 리본' }] }];
+  const rowsFor = (os, day) => Object.values(Object.fromEntries(Object.entries(CP.ordersByDay(os)).map(([k, v]) => [k, v]))[day] || {}).map((x) => ({ option_id: x.option_id, product_name: x.product_name, option_name: x.product_name, revenue: x.revenue, quantity: x.quantity }));
+  // ordersByDay 는 한국 시각으로 날짜를 나눈다 → 이 시험은 한국 시각 날짜가 같은 환경에서만 의미가 있어, 날짜 열쇠는 그대로 넘김
+  const r = RT.ydaySameTime(d, store, { at: today.getTime(), date: t }, orders, (os, day) => { const by = CP.ordersByDay(os); const k = Object.keys(by).find((x) => x <= day) || day; return rowsFor(os, k); });
+  assert.equal(Math.round(r.spend), 65400);   // 13:00 60,000 → 18:00 120,000 사이 27분 = 60,000 + 60,000×27/300 (5,400)
+  assert.deepEqual([r.revenue, r.qty, r.spendGapMin], [30000, 3, 27]);   // 13:27 전 결제 3개만
+  console.log("realtime compares with yesterday at the same minute: all checks passed");
+}

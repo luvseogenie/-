@@ -138,3 +138,17 @@ export function summaryText(snap, prev) {
   if (worst && worst[1].roas < 2) s += ` · 효율 낮음: ${worst[0]} ROAS ${pct(worst[1].roas)}`;
   return s;
 }
+
+// 어제 '같은 시각(분까지)' 값: 판매는 주문의 결제 시각으로 정확히, 광고비는 어제 실시간 기록 사이(0시=0, 하루 끝=장부의 어제 광고비)를 시간 비례로
+export function ydaySameTime(d, store, snap, orders, rowsFor) {
+  const T = snap.at - 86400000; const y = (() => { const x = new Date(snap.date + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() - 1); return x.toISOString().slice(0, 10); })();
+  const dayStart = new Date(y + 'T00:00:00').getTime();
+  const pts = [{ at: dayStart, spend: 0, real: true }, ...(store[y] || []).filter((x) => x?.total).sort((a, b) => a.at - b.at).map((x) => ({ at: x.at, spend: x.total.spend || 0, real: true }))];
+  const full = Object.values(d.ads?.[y] || {}).reduce((a, x) => a + (x.spend || 0), 0);
+  if (full) pts.push({ at: dayStart + 86400000, spend: Math.max(full, pts[pts.length - 1].spend), real: true });
+  let spend = null, gapMin = 0;
+  for (let i = 0; i < pts.length - 1; i++) if (pts[i].at <= T && T <= pts[i + 1].at) { const f = (T - pts[i].at) / Math.max(1, pts[i + 1].at - pts[i].at); spend = pts[i].spend + f * (pts[i + 1].spend - pts[i].spend); gapMin = Math.round(Math.min(T - pts[i].at, pts[i + 1].at - T) / 60000); break; }
+  if (spend == null) return null;
+  const tot = computeSnapshot(d, rowsFor(orders.filter((o) => Number(o.paidAt) <= T), y), [], new Date(T)).total;
+  return { at: T, spend, revenue: tot.revenue, qty: tot.qty, margin: tot.margin, profit: tot.margin - spend * VAT, roas: spend ? tot.revenue / spend : 0, spendGapMin: gapMin };
+}
